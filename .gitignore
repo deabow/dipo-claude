@@ -1,0 +1,48 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments & build artifacts
+.venv/
+venv/
+ENV/
+dist/
+build/
+*.egg-info/
+.eggs/
+
+# Local Secrets, Config & Databases (NEVER COMMIT)
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite*
+.fcc/
+agent_workspace/
+
+# Test & Linter Caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+.smoke-results/
+/test-results/
+
+# Logs & Runtime State
+/logs/
+server.log
+/server.*.log
+debug-*.log
+llama_cache/
+
+# Editor / Agent directories
+.claude/
+.cursor/
+.serena/
+.vscode/
+
+# Platform binaries
+/src/free_claude_code/assets/macos/fcc-desktop-*
