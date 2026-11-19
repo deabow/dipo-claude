@@ -106,7 +106,23 @@ function adminCsrfToken() {
   );
 }
 
-async function api(path, options = {}) {
+async function refreshAdminCsrfToken() {
+  try {
+    const resp = await fetch("/admin", { credentials: "same-origin", cache: "no-store" });
+    if (!resp.ok) return "";
+    const html = await resp.text();
+    const match = html.match(/<meta\s+name=["']dipo-csrf-token["']\s+content=["']([^"']+)["']/i);
+    if (!match) return "";
+    const freshToken = match[1];
+    const meta = document.querySelector('meta[name="dipo-csrf-token"]');
+    if (meta) meta.setAttribute("content", freshToken);
+    return freshToken;
+  } catch {
+    return "";
+  }
+}
+
+async function api(path, options = {}, _retriedCsrf = false) {
   const csrf = adminCsrfToken();
   const headers = {
     "Content-Type": "application/json",
@@ -126,6 +142,12 @@ async function api(path, options = {}) {
       detail = typeof payload.detail === "string" ? payload.detail : "";
     } catch {
       // The status remains useful when an upstream proxy returns a non-JSON page.
+    }
+    if (response.status === 403 && !_retriedCsrf && detail.toLowerCase().includes("csrf")) {
+      const refreshed = await refreshAdminCsrfToken();
+      if (refreshed) {
+        return api(path, options, true);
+      }
     }
     const error = new Error(detail || `${response.status} ${response.statusText}`);
     error.status = response.status;
@@ -775,7 +797,7 @@ function populateConnectedAccountActions(provider, status, actions) {
     return;
   }
   if (status.connected) {
-    actions.appendChild(authButton("Disconnect", () => disconnectConnectedAccount(providerId), "danger-button"));
+    actions.appendChild(authButton("Disconnect", (button) => disconnectConnectedAccount(providerId, button), "danger-button"));
     return;
   }
   const modes = Array.isArray(status.supported_login_modes) ? status.supported_login_modes : [];
@@ -881,16 +903,33 @@ async function cancelConnectedAccountLogin(providerId) {
   }
 }
 
-async function disconnectConnectedAccount(providerId) {
+async function disconnectConnectedAccount(providerId, button) {
   const provider = connectedAccountDescriptor(providerId);
   if (!window.confirm(`Disconnect this ${connectedAccountName(provider)} account from Dipo Code?`)) return;
   clearConnectedAccountPoll(providerId);
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Disconnecting…";
+  }
   try {
     const status = await api(`/admin/api/providers/${providerId}/auth`, { method: "DELETE" });
     updateConnectedAccountCard(provider, status);
+    updateOverviewTelemetry();
     await hydrateModelOptions();
+    showMessage(`Disconnected ${connectedAccountName(provider)}.`, "ok");
   } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Disconnect";
+    }
     showMessage(error.message, true);
+    if (state.providerId === providerId) {
+      const msgEl = byId("providerMessage");
+      if (msgEl) {
+        msgEl.textContent = error.message;
+        msgEl.className = "message-area error";
+      }
+    }
   }
 }
 

@@ -325,6 +325,7 @@ class OpenAIAuthManager:
                                 "token": credentials.refresh_token,
                                 "token_type_hint": "refresh_token",
                             },
+                            timeout=5.0,
                         )
                 await self._delete_credentials()
                 self._credentials = None
