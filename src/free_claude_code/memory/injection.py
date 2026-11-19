@@ -5,6 +5,8 @@ import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import quoteattr as xml_quoteattr
 
 from free_claude_code.core.anthropic.models import (
     ContentBlockText,
@@ -13,6 +15,7 @@ from free_claude_code.core.anthropic.models import (
     SystemContent,
 )
 from free_claude_code.core.cache_affinity import extract_cache_affinity_key
+from free_claude_code.core.token_estimation import estimate_text_tokens
 
 from .models import MemoryRecord
 from .store import MemoryStore, normalize_project_scope
@@ -125,37 +128,101 @@ def extract_latest_user_text(request: MessagesRequest) -> str:
     return ""
 
 
-def format_long_term_memory_block(memories: Sequence[MemoryRecord]) -> str:
-    """Format retrieved memories into a structured <long_term_memory> XML block."""
+DEFAULT_MEMORY_MAX_TOKENS = 1200
+
+
+def _xml_safe_text(text: str) -> str:
+    """XML-escape memory text so stored content can never break out of <long_term_memory>."""
+    return xml_escape(text)
+
+
+def format_long_term_memory_block(
+    memories: Sequence[MemoryRecord],
+    *,
+    max_tokens: int = DEFAULT_MEMORY_MAX_TOKENS,
+) -> str:
+    """Format retrieved memories into an XML-escaped, token-budgeted <long_term_memory> block."""
     if not memories:
         return ""
 
+    budget = max(64, int(max_tokens))
     global_items = [m for m in memories if m.kind == "global"]
     project_items = [m for m in memories if m.kind == "project"]
     session_items = [m for m in memories if m.kind == "session"]
 
-    lines: list[str] = [_LONG_TERM_MEMORY_OPEN]
+    sections: list[tuple[str, str, list[str]]] = []
     if global_items:
-        lines.append("  <global_preferences>")
-        for item in global_items:
-            lines.append(f"    - [{item.category}] {item.content}")
-        lines.append("  </global_preferences>")
+        sections.append(
+            (
+                "  <global_preferences>",
+                "  </global_preferences>",
+                [
+                    f"    - [{_xml_safe_text(item.category)}] {_xml_safe_text(item.content)}"
+                    for item in global_items
+                ],
+            )
+        )
     if project_items:
         scope_attr = project_items[0].project_scope
         header = (
-            f'  <project_context scope="{scope_attr}">'
+            f"  <project_context scope={xml_quoteattr(scope_attr)}>"
             if scope_attr
             else "  <project_context>"
         )
-        lines.append(header)
-        for item in project_items:
-            lines.append(f"    - [{item.category}] {item.content}")
-        lines.append("  </project_context>")
+        sections.append(
+            (
+                header,
+                "  </project_context>",
+                [
+                    f"    - [{_xml_safe_text(item.category)}] {_xml_safe_text(item.content)}"
+                    for item in project_items
+                ],
+            )
+        )
     if session_items:
-        lines.append("  <recent_session_summaries>")
-        for item in session_items:
-            lines.append(f"    - {item.content}")
-        lines.append("  </recent_session_summaries>")
+        sections.append(
+            (
+                "  <recent_session_summaries>",
+                "  </recent_session_summaries>",
+                [f"    - {_xml_safe_text(item.content)}" for item in session_items],
+            )
+        )
+
+    base_tokens = estimate_text_tokens(f"{_LONG_TERM_MEMORY_OPEN}\n{_LONG_TERM_MEMORY_CLOSE}")
+    used_tokens = base_tokens
+    lines: list[str] = [_LONG_TERM_MEMORY_OPEN]
+    included_any = False
+
+    for open_tag, close_tag, item_lines in sections:
+        tag_tokens = estimate_text_tokens(f"{open_tag}\n{close_tag}")
+        kept: list[str] = []
+        section_tokens = tag_tokens
+        for line in item_lines:
+            line_tokens = estimate_text_tokens(line)
+            if used_tokens + section_tokens + line_tokens <= budget:
+                kept.append(line)
+                section_tokens += line_tokens
+            elif not included_any and not kept:
+                # Fit a truncated snippet of the very first entry if it exceeds budget alone.
+                remaining_tokens = max(16, budget - used_tokens - section_tokens)
+                max_chars = remaining_tokens * 3
+                if len(line) > max_chars:
+                    line = line[: max(24, max_chars - 3)].rstrip() + "..."
+                kept.append(line)
+                section_tokens += estimate_text_tokens(line)
+                break
+            else:
+                break
+        if kept:
+            lines.append(open_tag)
+            lines.extend(kept)
+            lines.append(close_tag)
+            used_tokens += section_tokens
+            included_any = True
+
+    if not included_any:
+        return ""
+
     lines.append(_LONG_TERM_MEMORY_CLOSE)
     return "\n".join(lines)
 
@@ -211,6 +278,7 @@ def resolve_session_memory_block(
     store: MemoryStore,
     session_cache: SessionMemoryCache | None = None,
     request_headers: Mapping[str, str] | None = None,
+    max_tokens: int = DEFAULT_MEMORY_MAX_TOKENS,
 ) -> str:
     """Resolve the <long_term_memory> block for a request, maintaining cache stability."""
     cache = session_cache or _DEFAULT_SESSION_CACHE
@@ -232,7 +300,7 @@ def resolve_session_memory_block(
         project_scope=project_scope,
         query=first_user_text,
     )
-    block = format_long_term_memory_block(memories)
+    block = format_long_term_memory_block(memories, max_tokens=max_tokens)
     if session_key:
         cache.pin(session_key, block)
     return block
@@ -326,6 +394,7 @@ def inject_memory_into_request(
     store: MemoryStore,
     session_cache: SessionMemoryCache | None = None,
     request_headers: Mapping[str, str] | None = None,
+    max_tokens: int = DEFAULT_MEMORY_MAX_TOKENS,
 ) -> MessagesRequest:
     """Return a copy of `request` with relevant long-term memories injected into `system`."""
     memory_block = resolve_session_memory_block(
@@ -333,6 +402,7 @@ def inject_memory_into_request(
         store=store,
         session_cache=session_cache,
         request_headers=request_headers,
+        max_tokens=max_tokens,
     )
     if not memory_block:
         return request

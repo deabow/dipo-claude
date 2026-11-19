@@ -7,13 +7,21 @@ from collections.abc import Sequence
 
 from free_claude_code.runtime.diagnostics import collect_report
 
+from .banner import format_dipo_banner, print_dipo_banner
 from .clipboard import ClipboardUnavailable, copy_text
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="dipo-doctor",
-        description="Print and copy Dipo Code diagnostics for troubleshooting.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            format_dipo_banner(
+                subtitle="Local Diagnostics & Integration Health Reporter",
+                command_hint="Command: dipo-doctor [--disconnect-integrations]",
+            )
+            + "\n\nPrint and copy Dipo Code diagnostics for troubleshooting."
+        ),
     )
     parser.add_argument(
         "--disconnect-integrations",
@@ -34,6 +42,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(1) from None
         print("Disconnected recognized Dipo Code editor/app integrations.")
         return
+    print_dipo_banner(
+        subtitle="Diagnostics Report — JSON emitted to stdout",
+        stream=sys.stderr,
+    )
     text = json.dumps(collect_report(), indent=2, ensure_ascii=False) + "\n"
     sys.stdout.write(text)
     try:

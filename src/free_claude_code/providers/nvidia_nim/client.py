@@ -67,8 +67,10 @@ class NvidiaNimChatBehavior(OpenAIChatBehavior):
         request: MessagesRequest,
         *,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        request_headers: Mapping[str, str] | None = None,
     ) -> dict:
         """Internal helper for tests and shared building."""
+        del request_headers
         return build_nim_request_body(
             request,
             reasoning=reasoning,

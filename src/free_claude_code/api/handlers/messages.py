@@ -53,6 +53,7 @@ from free_claude_code.core.request_outcomes import record_request_route
 from free_claude_code.core.stream_output import StreamOutput
 from free_claude_code.core.trace import close_stream_input, trace_event
 from free_claude_code.memory import (
+    DistillationCompleter,
     MemoryStore,
     SessionMemoryCache,
     execute_memory_command,
@@ -61,6 +62,7 @@ from free_claude_code.memory import (
     schedule_turn_memory_distillation,
     stream_synthetic_memory_response,
 )
+from free_claude_code.memory.distiller import DISTILLATION_SYSTEM_PROMPT
 
 from .classifier_response import classifier_response
 
@@ -169,6 +171,7 @@ class MessagesHandler:
                 request_data,
                 store=self._memory_store,
                 request_headers=self._request_headers,
+                llm_completer=self._build_memory_distillation_completer(),
             )
             routed = self._apply_message_routing_policies(routed)
             record_request_route(
@@ -199,6 +202,49 @@ class MessagesHandler:
             raise unexpected_http_exception(
                 self._settings, exc, context="CREATE_MESSAGE_ERROR"
             ) from exc
+
+    def _build_memory_distillation_completer(self) -> DistillationCompleter | None:
+        """Build a background fast-tier (haiku) LLM completer for memory distillation."""
+        if not self._settings.memory_llm_distillation_enabled:
+            return None
+
+        async def _complete(user_text: str) -> str | None:
+            fast_model = self._settings.model_haiku or "claude-haiku-4-5"
+            distill_request = MessagesRequest.model_validate(
+                {
+                    "model": fast_model,
+                    "max_tokens": 160,
+                    "system": DISTILLATION_SYSTEM_PROMPT,
+                    "messages": [{"role": "user", "content": user_text[:2000]}],
+                    "stream": False,
+                }
+            )
+            routed_distill = self._model_router.resolve_messages_request_with_policy(
+                distill_request,
+                reasoning=ReasoningPolicy.prefer_off(),
+            )
+            stream = self._provider_executor.stream_messages(
+                routed_distill,
+                raw_log_payload=routed_distill.request.model_dump,
+                request_id=new_request_id(),
+            )
+            frames = collected_frames(stream, protocol="messages")
+            message, error, _complete_flag = await asyncio.wait_for(
+                aggregate_anthropic_sse_to_message(classifier_response(frames)),
+                timeout=15.0,
+            )
+            if error is not None or not isinstance(message, dict):
+                return None
+            parts: list[str] = []
+            for block in message.get("content") or ():
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text = block.get("text")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+            result = " ".join(parts).strip()
+            return result or None
+
+        return _complete
 
     async def _to_public_response(
         self,

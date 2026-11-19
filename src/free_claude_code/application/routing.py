@@ -48,10 +48,10 @@ from .reasoning import (
 )
 
 _ROUTE_SETTINGS = (
-    ("fable", "model_fable", "reasoning_fable"),
-    ("opus", "model_opus", "reasoning_opus"),
-    ("haiku", "model_haiku", "reasoning_haiku"),
-    ("sonnet", "model_sonnet", "reasoning_sonnet"),
+    ("fable", "model_fable", "reasoning_fable", "model_fallbacks_fable"),
+    ("opus", "model_opus", "reasoning_opus", "model_fallbacks_opus"),
+    ("haiku", "model_haiku", "reasoning_haiku", "model_fallbacks_haiku"),
+    ("sonnet", "model_sonnet", "reasoning_sonnet", "model_fallbacks_sonnet"),
 )
 
 
@@ -173,7 +173,9 @@ class ModelRouter:
         return ResolvedModelRoute(
             original_model=claude_model_name,
             primary=primary,
-            fallbacks=self._fallback_targets(primary),
+            fallbacks=self._fallback_targets(
+                primary, claude_model_name=claude_model_name
+            ),
             reasoning_preference=reasoning_preference,
         )
 
@@ -198,18 +200,27 @@ class ModelRouter:
         )
 
     def _fallback_targets(
-        self, primary: ProviderModelTarget
+        self,
+        primary: ProviderModelTarget,
+        *,
+        claude_model_name: str | None = None,
     ) -> tuple[ProviderModelCandidate, ...]:
-        configured = tuple(
-            ProviderModelCandidate(
-                self._target_from_ref(entry.model, entry.api_key_number),
-                entry.reasoning,
-            )
-            for entry in self._settings.model_fallbacks or ()
-        )
-        return tuple(
-            candidate for candidate in configured if candidate.target != primary
-        )
+        tier_entries = ()
+        if claude_model_name:
+            route = self._matched_route(claude_model_name)
+            if route is not None:
+                tier_entries = getattr(self._settings, route[3]) or ()
+        global_entries = self._settings.model_fallbacks or ()
+        # Prioritize tier-specific fallbacks first, then append unique global fallbacks.
+        seen_targets: set[ProviderModelTarget] = {primary}
+        ordered: list[ProviderModelCandidate] = []
+        for entry in (*tier_entries, *global_entries):
+            target = self._target_from_ref(entry.model, entry.api_key_number)
+            if target in seen_targets:
+                continue
+            seen_targets.add(target)
+            ordered.append(ProviderModelCandidate(target, entry.reasoning))
+        return tuple(ordered)
 
     def _validate_provider_id(self, provider_id: str) -> None:
         if provider_id not in self._settings.provider_ids:
@@ -296,7 +307,7 @@ class ModelRouter:
         return self._settings.reasoning_policy
 
     @staticmethod
-    def _matched_route(model_name: str) -> tuple[str, str, str] | None:
+    def _matched_route(model_name: str) -> tuple[str, str, str, str] | None:
         normalized = model_name.lower()
         return next(
             (route for route in _ROUTE_SETTINGS if route[0] in normalized),
@@ -346,6 +357,7 @@ class ModelRouter:
                 store=memory_store,
                 session_cache=session_memory_cache,
                 request_headers=request_headers,
+                max_tokens=self._settings.memory_max_tokens,
             )
         return RoutedMessagesRequest(
             request=routed,

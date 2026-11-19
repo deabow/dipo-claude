@@ -24,11 +24,17 @@ from .injection import (
     resolve_session_memory_block,
 )
 from .models import VALID_MEMORY_KINDS, MemoryKind, MemoryRecord
-from .store import MemoryStore, get_default_memory_store, normalize_project_scope
+from .store import (
+    DuplicateMemoryError,
+    MemoryStore,
+    get_default_memory_store,
+    normalize_project_scope,
+)
 
 __all__ = [
     "VALID_MEMORY_KINDS",
     "DistillationCompleter",
+    "DuplicateMemoryError",
     "MemoryCommandResult",
     "MemoryKind",
     "MemoryRecord",

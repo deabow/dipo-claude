@@ -279,6 +279,7 @@ class GeminiStream:
         events.extend(self._output.close_content_blocks())
         usage = self._usage
         input_tokens = int(usage.get("promptTokenCount", self._output.input_tokens))
+        cached_tokens = int(usage.get("cachedContentTokenCount", 0))
         reasoning_tokens = int(usage.get("thoughtsTokenCount", 0))
         output_tokens = int(usage.get("candidatesTokenCount", 0)) + reasoning_tokens
         reason = (
@@ -290,14 +291,26 @@ class GeminiStream:
             if self._tool_index
             else "end_turn"
         )
+        from free_claude_code.core.anthropic.usage import anthropic_input_usage_fields
+
+        anthropic_fields = (
+            anthropic_input_usage_fields(
+                input_tokens,
+                cache_read_tokens=cached_tokens,
+                cache_creation_tokens=None,
+            )
+            if cached_tokens > 0
+            else {}
+        )
         events.extend(
             self._output.finish_success(
                 stop_reason=reason,
                 usage=ChatStreamUsage(
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
-                    cached_tokens=int(usage.get("cachedContentTokenCount", 0)),
+                    cached_tokens=cached_tokens,
                     reasoning_tokens=reasoning_tokens,
+                    anthropic_fields=anthropic_fields,
                     reported={
                         "prompt_tokens": input_tokens,
                         "completion_tokens": output_tokens,

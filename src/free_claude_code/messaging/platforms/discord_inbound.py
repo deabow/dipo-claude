@@ -20,6 +20,41 @@ def parse_allowed_channels(raw: str | None) -> set[str]:
     return {s.strip() for s in raw.split(",") if s.strip()}
 
 
+def parse_allowed_user_ids(raw: str | None) -> set[str]:
+    """Parse comma-separated Discord user IDs."""
+    if not raw or not raw.strip():
+        return set()
+    return {s.strip() for s in raw.split(",") if s.strip()}
+
+
+def is_discord_event_authorized(
+    channel_id: str,
+    user_id: str,
+    *,
+    allowed_channel_ids: set[str],
+    allowed_user_ids: set[str],
+) -> bool:
+    """Strictly fail-closed Discord authorization requiring an explicit channel or user allowlist."""
+    if not allowed_channel_ids and not allowed_user_ids:
+        logger.warning(
+            "Discord message rejected (channel={}, user={}): neither ALLOWED_DISCORD_CHANNELS nor "
+            "ALLOWED_DISCORD_USER_IDS is configured (fail-closed).",
+            channel_id,
+            user_id,
+        )
+        return False
+    if allowed_channel_ids and channel_id not in allowed_channel_ids:
+        return False
+    if allowed_user_ids and user_id not in allowed_user_ids:
+        logger.warning(
+            "Unauthorized Discord user {} in channel {}",
+            user_id,
+            channel_id,
+        )
+        return False
+    return True
+
+
 def get_audio_attachment(message: Any) -> Any | None:
     """Return the first audio attachment from a Discord message."""
     for att in message.attachments:

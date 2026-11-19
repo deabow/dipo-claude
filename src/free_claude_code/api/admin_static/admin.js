@@ -98,10 +98,25 @@ function sourceText(field) {
   return parts.join(" ");
 }
 
+function adminCsrfToken() {
+  return (
+    document
+      .querySelector('meta[name="dipo-csrf-token"]')
+      ?.getAttribute("content") || ""
+  );
+}
+
 async function api(path, options = {}) {
+  const csrf = adminCsrfToken();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(csrf ? { "X-Dipo-CSRF": csrf } : {}),
+    ...(options.headers || {}),
+  };
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    credentials: "same-origin",
     ...options,
+    headers,
     cache: "no-store",
   });
   if (!response.ok) {
@@ -514,7 +529,7 @@ async function openCustomProviderDialog(providerId = null) {
     ["base_url", "Base URL", "string", [], "Include the API path, for example https://gateway.example/v1."],
     ["api_keys", "API keys", "api_key_list", [], "Key 1 is used. Leave the list empty for endpoints that do not require a key."],
     ["api_format", "API format", "select", [["openai_chat", "Chat Completions"], ["openai_responses", "Responses"], ["anthropic_messages", "Anthropic Messages"]], "Select the API exposed by your endpoint."],
-    ["reasoning_format", "Reasoning format", "select", formats.map((value) => [value, CUSTOM_LABELS[value]]), "How FCC sends reasoning controls. Provider default leaves computation to the upstream."],
+    ["reasoning_format", "Reasoning format", "select", formats.map((value) => [value, CUSTOM_LABELS[value]]), "How Dipo Code sends reasoning controls. Provider default leaves computation to the upstream."],
     ["reasoning_history_format", "Reasoning history format", "select", [["reasoning_content", "reasoning_content"], ["reasoning", "reasoning"]], "How previous reasoning is sent to a Chat Completions endpoint."],
     ["model_ids", "Model IDs", "textarea", [], "Optional, one upstream model ID per line. Leave empty to discover models automatically."],
   ];
@@ -727,7 +742,7 @@ async function cancelConnectedAccountLogin(providerId) {
 
 async function disconnectConnectedAccount(providerId) {
   const provider = connectedAccountDescriptor(providerId);
-  if (!window.confirm(`Disconnect this ${connectedAccountName(provider)} account from FCC?`)) return;
+  if (!window.confirm(`Disconnect this ${connectedAccountName(provider)} account from Dipo Code?`)) return;
   clearConnectedAccountPoll(providerId);
   try {
     const status = await api(`/admin/api/providers/${providerId}/auth`, { method: "DELETE" });
@@ -1002,6 +1017,27 @@ function renderField(field) {
     const editor = new ModelListEditor(input, field);
     label.htmlFor = editor.inputId;
     control = editor.element;
+  } else if (field.type === "secret") {
+    const row = document.createElement("div");
+    row.className = "secret-input-row";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "ghost-button secret-toggle";
+    toggle.textContent = "Show";
+    toggle.setAttribute("aria-label", `Show ${field.label || field.key}`);
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.addEventListener("click", () => {
+      const hidden = input.type === "password";
+      input.type = hidden ? "text" : "password";
+      toggle.textContent = hidden ? "Hide" : "Show";
+      toggle.setAttribute(
+        "aria-label",
+        `${hidden ? "Hide" : "Show"} ${field.label || field.key}`
+      );
+      toggle.setAttribute("aria-pressed", hidden ? "true" : "false");
+    });
+    row.append(input, toggle);
+    control = row;
   }
   wrapper.append(label, control);
   if (field.secret && field.nullable && field.configured && !field.locked) {
@@ -1069,7 +1105,12 @@ function inputForField(field) {
   }
 
   const input = document.createElement("input");
-  input.type = field.type === "number" ? "number" : "text";
+  input.type =
+    field.type === "number"
+      ? "number"
+      : field.type === "secret"
+        ? "password"
+        : "text";
   if (field.type === "secret") {
     input.setAttribute("autocapitalize", "none");
     input.spellcheck = false;
@@ -1078,7 +1119,7 @@ function inputForField(field) {
       ? "Configured - enter a new value to replace"
       : "Not configured";
     input.value = "";
-    input.autocomplete = "off";
+    input.autocomplete = "new-password";
   } else {
     input.value = field.value || "";
   }
@@ -2032,8 +2073,8 @@ function renderClaudeIntegration() {
   byId("openClaudeIntegration").className = connected && !busy ? "danger-button" : "primary-button";
   byId("confirmClaudeIntegration").className = connected ? "danger-button" : "primary-button";
   byId("claudeIntegrationDescription").textContent = connected
-    ? "Remove FCC's VS Code settings."
-    : "Will set FCC's URL and token, enable model discovery, skip VS Code login, and complete Claude onboarding.";
+    ? "Remove Dipo Code's VS Code settings."
+    : "Will set Dipo Code's URL and token, enable model discovery, skip VS Code login, and complete Claude onboarding.";
   const files = byId("claudeIntegrationFiles");
   files.replaceChildren();
   if (paths) {
@@ -2131,8 +2172,8 @@ function renderVSCodeChatIntegration() {
   byId("openVSCodeChatIntegration").className = connected && !busy ? "danger-button" : "primary-button";
   byId("confirmVSCodeChatIntegration").className = connected ? "danger-button" : "primary-button";
   byId("vscodeChatIntegrationDescription").textContent = connected
-    ? "Remove FCC's model group from VS Code Chat."
-    : "Add FCC models to VS Code Chat. Your selected models stay unchanged.";
+    ? "Remove Dipo Code's model group from VS Code Chat."
+    : "Add Dipo Code models to VS Code Chat. Your selected models stay unchanged.";
   const files = byId("vscodeChatIntegrationFiles");
   files.replaceChildren();
   if (paths) {
@@ -2194,7 +2235,7 @@ byId("confirmVSCodeChatIntegration").addEventListener("click", async () => {
     vscodeChatIntegrationDialog.close();
     integrationMessage("vscodeChatIntegrationMessage", disconnect
       ? "Settings removed. Reload VS Code to disconnect."
-      : "Models saved. Select an FCC model in VS Code Chat. Reload VS Code if needed.");
+      : "Models saved. Select a Dipo Code model in VS Code Chat. Reload VS Code if needed.");
   } catch (error) {
     integrationMessage("vscodeChatIntegrationDialogMessage", error.message, true);
     integrationMessage("vscodeChatIntegrationMessage", error.message, true);
@@ -2233,8 +2274,8 @@ function renderCodexIntegration() {
   byId("openCodexIntegration").className = connected && !busy ? "danger-button" : "primary-button";
   byId("confirmCodexIntegration").className = connected ? "danger-button" : "primary-button";
   byId("codexIntegrationDescription").textContent = connected
-    ? "Remove FCC's Codex configuration. Other settings stay unchanged."
-    : "Configure Codex to use FCC. Your selected model stays unchanged.";
+    ? "Remove Dipo Code's Codex configuration. Other settings stay unchanged."
+    : "Configure Codex to use Dipo Code. Your selected model stays unchanged.";
   const files = byId("codexIntegrationFiles");
   files.replaceChildren();
   if (paths) {
@@ -2296,7 +2337,7 @@ byId("confirmCodexIntegration").addEventListener("click", async () => {
     codexIntegrationDialog.close();
     integrationMessage("codexIntegrationMessage", disconnect
       ? "Settings removed. Restart Codex to disconnect."
-      : "Settings saved. Restart Codex and select an FCC model.");
+      : "Settings saved. Restart Codex and select a Dipo Code model.");
   } catch (error) {
     integrationMessage("codexIntegrationDialogMessage", error.message, true);
     integrationMessage("codexIntegrationMessage", error.message, true);
@@ -2427,10 +2468,10 @@ function renderClaudeDesktopIntegration() {
   byId("openClaudeDesktopIntegration").className = disconnect && !busy ? "danger-button" : "primary-button";
   byId("confirmClaudeDesktopIntegration").className = disconnect ? "danger-button" : "primary-button";
   byId("claudeDesktopIntegrationDescription").textContent = disconnectPending
-    ? "Finish removing FCC's configuration. Fully quit Claude Desktop before retrying, then reopen it."
+    ? "Finish removing Dipo Code's configuration. Fully quit Claude Desktop before retrying, then reopen it."
     : connected
-    ? "Remove FCC's configuration and return to normal Claude sign-in. Fully quit Claude Desktop first, then reopen it."
-    : "Set FCC as Claude Desktop's gateway. Fully quit Claude Desktop before connecting, then reopen it.";
+    ? "Remove Dipo Code's configuration and return to normal Claude sign-in. Fully quit Claude Desktop first, then reopen it."
+    : "Set Dipo Code as Claude Desktop's gateway. Fully quit Claude Desktop before connecting, then reopen it.";
   const files = byId("claudeDesktopIntegrationFiles");
   files.replaceChildren();
   if (paths) {
@@ -2549,8 +2590,8 @@ function renderDshDesktopIntegration() {
   byId("openDshDesktopIntegration").className = connected && !busy ? "danger-button" : "primary-button";
   byId("confirmDshDesktopIntegration").className = connected ? "danger-button" : "primary-button";
   byId("dshDesktopIntegrationDescription").textContent = connected
-    ? "Remove FCC's Desktop connection. Existing FCC sessions need another model selected to continue."
-    : "Install and open DSH Desktop once, then connect FCC as the default for new sessions.";
+    ? "Remove Dipo Code's Desktop connection. Existing Dipo Code sessions need another model selected to continue."
+    : "Install and open DSH Desktop once, then connect Dipo Code as the default for new sessions.";
   const files = byId("dshDesktopIntegrationFiles");
   files.replaceChildren();
   if (paths) {
@@ -2610,7 +2651,7 @@ byId("confirmDshDesktopIntegration").addEventListener("click", async () => {
     applyDshDesktopStatus(result);
     dshDesktopIntegrationDialog.close();
     integrationMessage("dshDesktopIntegrationMessage", result.connected
-      ? "Connected. New DSH sessions use FCC. Reopen DSH if it does not reload the changes."
+      ? "Connected. New DSH sessions use Dipo Code. Reopen DSH if it does not reload the changes."
       : "DSH Desktop is disconnected. Select another model in existing DSH sessions.");
   } catch (error) {
     if (!current()) return;

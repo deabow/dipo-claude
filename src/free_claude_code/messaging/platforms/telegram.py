@@ -241,9 +241,16 @@ class TelegramRuntime:
     async def _on_start_command(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
+        del context
+        from .telegram_inbound import is_authorized_telegram_user
+
+        user_id = str(update.effective_user.id) if update.effective_user else None
+        if not is_authorized_telegram_user(user_id, self.allowed_user_id):
+            return
         if update.message:
-            await update.message.reply_text("👋 Hello! I am the Claude Code Proxy Bot.")
-        await self._on_telegram_message(update, context)
+            await update.message.reply_text(
+                "👋 Hello! I am the Dipo Code Proxy Bot. Send any coding request or use /remember, /memories, /forget, /stats, /clear, or /stop."
+            )
 
     async def _on_telegram_message(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE

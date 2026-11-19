@@ -11,6 +11,7 @@ from free_claude_code.api.request_errors import (
 from free_claude_code.api.request_ids import new_request_id
 from free_claude_code.application.errors import ApplicationError
 from free_claude_code.application.execution import TokenCounter
+from free_claude_code.application.ports import ModelInfoLookup
 from free_claude_code.application.routing import ModelRouter, ResolvedModelRoute
 from free_claude_code.config.settings import Settings
 from free_claude_code.core.anthropic import (
@@ -22,6 +23,7 @@ from free_claude_code.core.anthropic import (
 )
 from free_claude_code.core.diagnostics import safe_exception_message
 from free_claude_code.core.trace import trace_event
+from free_claude_code.harnesses.claude import scale_tokens_for_context_window
 
 
 class TokenCountHandler:
@@ -33,10 +35,12 @@ class TokenCountHandler:
         *,
         model_router: ModelRouter | None = None,
         token_counter: TokenCounter = get_token_count,
+        model_info_lookup: ModelInfoLookup | None = None,
     ) -> None:
         self._settings = settings
         self._model_router = model_router or ModelRouter(settings)
         self._token_counter = token_counter
+        self._model_info_lookup = model_info_lookup
 
     def count(
         self,
@@ -53,8 +57,20 @@ class TokenCountHandler:
                 routed = self._model_router.resolve_token_count_request(
                     request_data, resolved=resolved
                 )
-                tokens = self._token_counter(
+                raw_tokens = self._token_counter(
                     routed.request.messages, routed.request.system, routed.request.tools
+                )
+                context_window: int | None = None
+                if self._model_info_lookup is not None:
+                    info = self._model_info_lookup(
+                        routed.resolved.primary.provider_id,
+                        routed.resolved.primary.provider_model,
+                    )
+                    if info is not None:
+                        context_window = getattr(info, "context_window", None)
+                tokens = scale_tokens_for_context_window(
+                    raw_tokens,
+                    model_context_window=context_window,
                 )
                 trace_event(
                     stage="routing",

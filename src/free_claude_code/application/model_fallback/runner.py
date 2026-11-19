@@ -13,6 +13,7 @@ from free_claude_code.core.trace import close_stream_input
 
 from ..routing import ProviderModelCandidate
 from .decision import CandidateFailure, Fail, Fallback, Handoff, next_step
+from .health import CandidateHealthRegistry, get_default_candidate_health_registry
 from .traces import trace_fallback_selected, trace_fallback_started
 from .types import CandidateStreamOpener, WireApi
 
@@ -25,8 +26,9 @@ async def stream_model_candidates(
     request_id: str,
     wire_api: WireApi,
     generation_id: int | None = None,
+    health_registry: CandidateHealthRegistry | None = None,
 ) -> AsyncGenerator[StreamOutput]:
-    """Run candidates sequentially, closing each before a safe model transition.
+    """Run candidates sequentially, skipping cooled-down candidates when healthy fallbacks exist.
 
     Delivery is acquired on first iteration, after the response consumer binds it.
     The opener owns protocol-specific preparation; this iterator owns its streams.
@@ -34,8 +36,14 @@ async def stream_model_candidates(
     delivery = get_delivery()
     if delivery is None:
         raise RuntimeError("Generation requires a response delivery context")
+    registry = (
+        health_registry
+        if health_registry is not None
+        else get_default_candidate_health_registry()
+    )
+    ordered_candidates = registry.order_candidates(candidates)
     continuation: ContinuationSeed | None = None
-    for index, candidate in enumerate(candidates):
+    for index, candidate in enumerate(ordered_candidates):
         if index:
             # A replacement can fail before its provider opens an attempt.
             delivery.begin_attempt()
@@ -65,6 +73,7 @@ async def stream_model_candidates(
                     continue
                 if not candidate_committed:
                     candidate_committed = True
+                    registry.record_success(target)
                     if index > 0:
                         trace_fallback_selected(
                             request_id=request_id,
@@ -72,7 +81,7 @@ async def stream_model_candidates(
                             wire_api=wire_api,
                             selected=target,
                             candidate_index=index + 1,
-                            candidate_count=len(candidates),
+                            candidate_count=len(ordered_candidates),
                         )
                 yield chunk
         finally:
@@ -87,7 +96,9 @@ async def stream_model_candidates(
                 )
 
         if candidate_failure is None:
+            registry.record_success(target)
             return
+        registry.record_failure(target, failure=candidate_failure)
         step = next_step(
             CandidateFailure(
                 context=candidate_failure.stream_context,
@@ -103,7 +114,7 @@ async def stream_model_candidates(
                 else None
             ),
             seed=continuation,
-            has_next=index + 1 < len(candidates),
+            has_next=index + 1 < len(ordered_candidates),
         )
         match step:
             case Fail():
@@ -120,10 +131,10 @@ async def stream_model_candidates(
                     generation_id=generation_id,
                     wire_api=wire_api,
                     failed=target,
-                    selected=candidates[index + 1].target,
+                    selected=ordered_candidates[index + 1].target,
                     failure=candidate_failure,
                     candidate_index=index + 2,
-                    candidate_count=len(candidates),
+                    candidate_count=len(ordered_candidates),
                     recovery_action=action.value,
                     recovery_reason=reason,
                 )

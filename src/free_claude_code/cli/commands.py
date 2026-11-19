@@ -95,26 +95,26 @@ def _log_port_in_use(settings: Settings) -> None:
         other_program = False
     if status is not None and status["status"] == "running":
         logger.error(
-            "FCC is already running on port {}. Use it at {}, or stop it before "
+            "Dipo Code is already running on port {}. Use it at {}, or stop it before "
             "starting another instance.",
             settings.port,
             local_admin_url(settings),
         )
     elif status is not None:
         logger.error(
-            "The FCC instance on port {} is still stopping. Try again in a moment.",
+            "The Dipo Code instance on port {} is still stopping. Try again in a moment.",
             settings.port,
         )
     elif other_program:
         logger.error(
-            "Could not start FCC: port {} is already in use by another program. "
+            "Could not start Dipo Code: port {} is already in use by another program. "
             "Stop that program, or set PORT to a free port in {}.",
             settings.port,
             managed_env_path(),
         )
     else:
         logger.error(
-            "Could not start FCC: port {} is already in use. If FCC is not already "
+            "Could not start Dipo Code: port {} is already in use. If Dipo Code is not already "
             "running, stop the program using it, or set PORT to a free port in {}.",
             settings.port,
             managed_env_path(),
@@ -452,9 +452,9 @@ def open_admin_when_ready(
                     if remaining <= 0 or completed.wait(min(0.05, remaining)):
                         break
                 return True
-        except HTTPError, ValueError, UnicodeError:
+        except (HTTPError, ValueError, UnicodeError):
             return False
-        except URLError, OSError:
+        except (URLError, OSError):
             pass
         stop.wait(0.15)
     return False

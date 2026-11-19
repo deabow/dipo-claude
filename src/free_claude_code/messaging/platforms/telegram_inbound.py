@@ -9,6 +9,32 @@ from ..rendering.telegram_markdown import format_status
 from .voice_flow import VoiceNoteRequest, audio_suffix_from_metadata
 
 
+def parse_allowed_telegram_users(raw: str | None) -> set[str]:
+    """Parse one or comma-separated allowed Telegram user IDs."""
+    if not raw or not str(raw).strip():
+        return set()
+    return {part.strip() for part in str(raw).split(",") if part.strip()}
+
+
+def is_authorized_telegram_user(
+    user_id: str | None,
+    allowed_user_id: str | None,
+) -> bool:
+    """Strictly fail-closed Telegram user authorization check."""
+    allowed_ids = parse_allowed_telegram_users(allowed_user_id)
+    if not allowed_ids:
+        logger.warning(
+            "Telegram request rejected from {}: ALLOWED_TELEGRAM_USER_ID is not configured (fail-closed). "
+            "Set ALLOWED_TELEGRAM_USER_ID in Dipo Code Admin to authorize your Telegram account.",
+            user_id or "unknown",
+        )
+        return False
+    if not user_id or user_id not in allowed_ids:
+        logger.warning("Unauthorized Telegram access attempt from {}", user_id or "unknown")
+        return False
+    return True
+
+
 def telegram_text_message_from_update(
     update: Update,
     *,
@@ -26,8 +52,7 @@ def telegram_text_message_from_update(
 
     user_id = str(update.effective_user.id)
     chat_id = str(update.effective_chat.id)
-    if allowed_user_id and user_id != str(allowed_user_id).strip():
-        logger.warning("Unauthorized access attempt from {}", user_id)
+    if not is_authorized_telegram_user(user_id, allowed_user_id):
         return None
 
     message = update.message
@@ -92,8 +117,7 @@ def telegram_voice_request_from_update(
         return None
 
     user_id = str(effective_user.id)
-    if allowed_user_id and user_id != str(allowed_user_id).strip():
-        logger.warning("Unauthorized voice access attempt from {}", user_id)
+    if not is_authorized_telegram_user(user_id, allowed_user_id):
         return None
 
     voice = message.voice

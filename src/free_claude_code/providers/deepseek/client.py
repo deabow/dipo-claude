@@ -1,5 +1,6 @@
 """DeepSeek provider implementation (OpenAI-compatible Chat Completions)."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from free_claude_code.config.constants import ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS
@@ -65,7 +66,9 @@ class DeepSeekChatBehavior(OpenAIChatBehavior):
         request: MessagesRequest,
         *,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        request_headers: Mapping[str, str] | None = None,
     ) -> dict:
+        del request_headers
         return build_deepseek_request_body(
             request,
             reasoning=reasoning,

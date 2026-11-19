@@ -1,5 +1,7 @@
 """Discord messaging runtime."""
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable
@@ -17,7 +19,9 @@ from .discord_inbound import (
     discord_text_message_from_event,
     discord_voice_request_from_event,
     get_audio_attachment,
+    is_discord_event_authorized,
     parse_allowed_channels,
+    parse_allowed_user_ids,
 )
 from .discord_io import DiscordMessenger
 from .ports import InboundMessageHandler
@@ -74,6 +78,7 @@ class DiscordRuntime:
         self,
         bot_token: str | None = None,
         allowed_channel_ids: str | None = None,
+        allowed_user_ids: str | None = None,
         *,
         limiter: MessagingRateLimiter,
         transcriber: Transcriber | None,
@@ -87,6 +92,7 @@ class DiscordRuntime:
 
         self.bot_token = bot_token
         self.allowed_channel_ids = parse_allowed_channels(allowed_channel_ids)
+        self.allowed_user_ids = parse_allowed_user_ids(allowed_user_ids)
         if not self.bot_token:
             logger.warning("DISCORD_BOT_TOKEN not set")
 
@@ -174,7 +180,13 @@ class DiscordRuntime:
             return
 
         channel_id = str(message.channel.id)
-        if not self.allowed_channel_ids or channel_id not in self.allowed_channel_ids:
+        user_id = str(message.author.id)
+        if not is_discord_event_authorized(
+            channel_id,
+            user_id,
+            allowed_channel_ids=self.allowed_channel_ids,
+            allowed_user_ids=self.allowed_user_ids,
+        ):
             return
 
         if not message.content:

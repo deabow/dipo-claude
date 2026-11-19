@@ -3,8 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Dipo Code Admin · Dipo Proxy Control</title>
-    <link rel="icon" href="data:," />
+    <meta name="dipo-csrf-token" content="__DIPO_CSRF_TOKEN__" />
+    <meta name="theme-color" content="#060911" />
+    <title>Dipo Code — Proxy &amp; Memory Engine</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='10' y1='10' x2='54' y2='54' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2300E5FF'/%3E%3Cstop offset='52%25' stop-color='%2310B981'/%3E%3Cstop offset='100%25' stop-color='%232563EB'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='15' fill='%23090D16' stroke='url(%23g)' stroke-width='2.5'/%3E%3Cpath d='M18 16h13c11 0 19 7 19 16s-8 16-19 16H18V16z' fill='none' stroke='url(%23g)' stroke-width='5.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='18' cy='32' r='3.5' fill='%2300E5FF'/%3E%3Cpath d='M35 21l-7 11h7l-4 11 10-12h-7l1-10z' fill='url(%23g)'/%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="/admin/assets/__FCC_VERSION__/admin.css" />
     <link rel="stylesheet" href="/admin/assets/__FCC_VERSION__/code_sessions.css" />
     <link rel="stylesheet" href="/admin/assets/__FCC_VERSION__/session_layout.css" />
@@ -15,19 +21,26 @@
         <div class="brand">
           <a
             class="brand-mark"
-            href="https://github.com/YOUR_GITHUB_USERNAME/dipo-claude-code"
+            href="https://github.com/mohameddipo/dipo-claude-code"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Open Dipo Code on GitHub"
           >
-            <img src="/admin/assets/__FCC_VERSION__/app-icon.svg" alt="" />
+            <img src="/admin/assets/__FCC_VERSION__/app-icon.svg" alt="Dipo Code logo" />
           </a>
-          <div>
-            <h1>Dipo Code</h1>
-            <p>Dipo Proxy Control · v__FCC_VERSION__</p>
+          <div class="brand-copy">
+            <span class="brand-eyebrow">DIPO CODE // PROXY &amp; MEMORY ENGINE</span>
+            <div class="brand-title-row">
+              <h1>Dipo Code</h1>
+              <span class="brand-version">v__FCC_VERSION__</span>
+            </div>
           </div>
         </div>
         <nav id="sectionNav" class="section-nav" aria-label="Admin views"></nav>
+        <div class="sidebar-footer" aria-hidden="true">
+          <span class="status-pulse"></span>
+          <span class="sidebar-footer-text">LOCAL GATEWAY READY</span>
+        </div>
       </aside>
 
       <main class="main">
@@ -69,7 +82,7 @@
               <div class="section-heading">
                 <div>
                   <h3>VS Code Chat</h3>
-                  <p>Use FCC models in VS Code's built-in chat and agent mode.</p>
+                  <p>Use Dipo Code models in VS Code's built-in chat and agent mode.</p>
                 </div>
               </div>
               <p id="vscodeChatIntegrationMessage" class="message-area" role="status" hidden></p>
@@ -83,7 +96,7 @@
                 <h3 id="vscodeChatIntegrationTitle">VS Code Chat</h3>
                 <button id="closeVSCodeChatIntegration" class="ghost-button" type="button" aria-label="Close" autofocus>×</button>
               </div>
-              <p id="vscodeChatIntegrationDescription">Add FCC models to VS Code Chat. Your selected models stay unchanged.</p>
+              <p id="vscodeChatIntegrationDescription">Add Dipo Code models to VS Code Chat. Your selected models stay unchanged.</p>
               <div class="integration-files">
                 <h4>Files to modify</h4>
                 <ul id="vscodeChatIntegrationFiles"></ul>
@@ -95,7 +108,7 @@
               <div class="section-heading">
                 <div>
                   <h3>Claude Code in VS Code</h3>
-                  <p>Use FCC's models in the Claude Code extension for VS Code.</p>
+                  <p>Use Dipo Code's models and persistent memory in the Claude Code extension for VS Code.</p>
                 </div>
               </div>
               <p id="claudeIntegrationMessage" class="message-area" role="status" hidden></p>
@@ -106,7 +119,7 @@
                 <h3 id="claudeIntegrationTitle">Claude Code in VS Code</h3>
                 <button id="closeClaudeIntegration" class="ghost-button" type="button" aria-label="Close" autofocus>×</button>
               </div>
-              <p id="claudeIntegrationDescription">Will set FCC's URL and token, enable model discovery, skip VS Code login, and complete Claude onboarding.</p>
+              <p id="claudeIntegrationDescription">Will set Dipo Code's URL and token, enable model discovery, skip VS Code login, and complete Claude onboarding.</p>
               <div class="integration-files">
                 <strong>Files to modify</strong>
                 <ul id="claudeIntegrationFiles"></ul>
@@ -141,7 +154,7 @@
               <div class="section-heading">
                 <div>
                   <h3>Codex in VS Code and App</h3>
-                  <p>Use FCC's models in the Codex VS Code extension and desktop app.</p>
+                  <p>Use Dipo Code's models in the Codex VS Code extension and desktop app.</p>
                 </div>
               </div>
               <p id="codexIntegrationMessage" class="message-area" role="status" hidden></p>
@@ -152,7 +165,7 @@
                 <h3 id="codexIntegrationTitle">Codex in VS Code and App</h3>
                 <button id="closeCodexIntegration" class="ghost-button" type="button" aria-label="Close" autofocus>×</button>
               </div>
-              <p id="codexIntegrationDescription">Configure Codex to use FCC. Your selected model stays unchanged.</p>
+              <p id="codexIntegrationDescription">Configure Codex to use Dipo Code. Your selected model stays unchanged.</p>
               <div class="integration-files">
                 <strong>Files to modify</strong>
                 <ul id="codexIntegrationFiles"></ul>
@@ -164,7 +177,7 @@
               <div class="section-heading">
                 <div>
                   <h3>Claude Code in JetBrains ACP</h3>
-                  <p>Use FCC's models in Claude Code through JetBrains ACP.</p>
+                  <p>Use Dipo Code's models in Claude Code through JetBrains ACP.</p>
                 </div>
               </div>
               <p id="jetBrainsIntegrationMessage" class="message-area" role="status" hidden></p>
@@ -175,7 +188,7 @@
                 <h3 id="jetBrainsIntegrationTitle">Claude Code in JetBrains ACP</h3>
                 <button id="closeJetBrainsIntegration" class="ghost-button" type="button" aria-label="Close" autofocus>×</button>
               </div>
-              <p id="jetBrainsIntegrationDescription">Route Claude Code in JetBrains through your FCC server.</p>
+              <p id="jetBrainsIntegrationDescription">Route Claude Code in JetBrains through your Dipo Code server.</p>
               <div class="integration-files">
                 <strong>Files to modify</strong>
                 <ul id="jetBrainsIntegrationFiles"></ul>
@@ -187,7 +200,7 @@
               <div class="section-heading">
                 <div>
                   <h3>Claude Code in App</h3>
-                  <p>Use FCC's models in the Claude desktop app.</p>
+                  <p>Use Dipo Code's models in the Claude desktop app.</p>
                 </div>
               </div>
               <p id="claudeDesktopIntegrationMessage" class="message-area" role="status" hidden></p>
@@ -198,7 +211,7 @@
                 <h3 id="claudeDesktopIntegrationTitle">Claude Code in App</h3>
                 <button id="closeClaudeDesktopIntegration" class="ghost-button" type="button" aria-label="Close" autofocus>×</button>
               </div>
-              <p id="claudeDesktopIntegrationDescription">Set FCC as Claude Desktop's gateway. Fully quit Claude Desktop before connecting, then reopen it.</p>
+              <p id="claudeDesktopIntegrationDescription">Set Dipo Code as Claude Desktop's gateway. Fully quit Claude Desktop before connecting, then reopen it.</p>
               <div class="integration-files">
                 <strong>Files to modify</strong>
                 <ul id="claudeDesktopIntegrationFiles"></ul>
@@ -210,7 +223,7 @@
               <div class="section-heading">
                 <div>
                   <h3>DeepSeek Harness Desktop</h3>
-                  <p>Use FCC's models in the DeepSeek Harness desktop app.</p>
+                  <p>Use Dipo Code's models in the DeepSeek Harness desktop app.</p>
                 </div>
               </div>
               <p id="dshDesktopIntegrationMessage" class="message-area" role="status" hidden></p>
@@ -224,7 +237,7 @@
                 <h3 id="dshDesktopIntegrationTitle">DeepSeek Harness Desktop</h3>
                 <button id="closeDshDesktopIntegration" class="ghost-button" type="button" aria-label="Close" autofocus>×</button>
               </div>
-              <p id="dshDesktopIntegrationDescription">Install and open DSH Desktop once, then connect FCC as the default for new sessions.</p>
+              <p id="dshDesktopIntegrationDescription">Install and open DSH Desktop once, then connect Dipo Code as the default for new sessions.</p>
               <div class="integration-files">
                 <strong>Files to modify</strong>
                 <ul id="dshDesktopIntegrationFiles"></ul>
@@ -239,7 +252,7 @@
           </section>
 
           <section id="view-memory" class="admin-view" data-view="memory" hidden>
-            <article class="provider-strip">
+            <article class="provider-strip memory-hero-card">
               <div class="section-heading">
                 <div>
                   <h3>Persistent Cross-Session Memory</h3>
@@ -247,14 +260,14 @@
                 </div>
                 <div class="integration-actions">
                   <button id="refreshMemoriesButton" class="secondary-button" type="button">Refresh</button>
-                  <button id="clearAllMemoriesButton" class="secondary-button" type="button">Clear All</button>
+                  <button id="clearAllMemoriesButton" class="danger-button" type="button">Clear All</button>
                 </div>
               </div>
-              <p id="memoryStatsSummary" class="message-area" role="status"></p>
-              <div class="field-grid" style="margin-top: 12px;">
+              <p id="memoryStatsSummary" class="message-area memory-stats-pill" role="status"></p>
+              <div class="field-grid memory-toolbar-grid">
                 <label class="field">
-                  <span class="field-label">Search Memories (FTS5)</span>
-                  <input id="memorySearchInput" type="search" placeholder="Search keywords, decisions, or tags…" />
+                  <span class="field-label">Search Memories (Unicode FTS5)</span>
+                  <input id="memorySearchInput" type="search" placeholder="Search keywords, decisions, Arabic/English notes, or tags…" />
                 </label>
                 <label class="field">
                   <span class="field-label">Filter by Scope Kind</span>
@@ -268,7 +281,7 @@
               </div>
             </article>
 
-            <article class="provider-strip" style="margin-top: 16px;">
+            <article class="provider-strip memory-editor-card">
               <div class="section-heading">
                 <div>
                   <h3 id="memoryFormTitle">Add Memory</h3>
@@ -291,21 +304,21 @@
                 </label>
                 <label class="field">
                   <span class="field-label">Project Scope (Working Directory / Repo)</span>
-                  <input id="memoryInputScope" type="text" placeholder="Optional for global; e.g. C:/Users/repo" />
+                  <input id="memoryInputScope" type="text" placeholder="Optional for global; e.g. c:/Users/repo" />
                 </label>
                 <label class="field">
                   <span class="field-label">Content</span>
                   <textarea id="memoryInputContent" rows="3" placeholder="Always use pytest and type annotations…"></textarea>
                 </label>
               </div>
-              <div class="integration-actions" style="margin-top: 12px;">
+              <div class="integration-actions memory-form-actions">
                 <button id="saveMemoryButton" class="primary-button" type="button">Save Memory</button>
                 <button id="cancelMemoryEditButton" class="secondary-button" type="button" hidden>Cancel Edit</button>
               </div>
               <p id="memoryFormMessage" class="message-area" role="status" hidden></p>
             </article>
 
-            <div id="memoryListContainer" class="form-sections" style="margin-top: 16px;" aria-label="Stored memories"></div>
+            <div id="memoryListContainer" class="form-sections memory-list-container" aria-label="Stored memories"></div>
           </section>
         </div>
       </main>
@@ -314,7 +327,7 @@
         <div class="action-meta">
           <strong id="dirtyState">No changes</strong>
           <span id="configPath"></span>
-          <span class="brand-credit" style="color: var(--muted); font-size: 12px; margin-left: 8px;">· Dipo Code by Mohamed Dipo</span>
+          <span class="brand-credit">Dipo Code · Engineered by Mohamed Dipo</span>
         </div>
         <div id="messageArea" class="message-area"></div>
         <div class="action-buttons">

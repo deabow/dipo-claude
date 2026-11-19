@@ -52,10 +52,35 @@ _COMPACT_TRIGGER_RE = re.compile(
     r"(?:/compact\b|summarize\s+the\s+conversation\s+so\s+far|<compact_summary>)",
     re.IGNORECASE,
 )
+_MEMORY_COMMAND_RE = re.compile(
+    r"^\s*/(?:remember|forget|memories)\b",
+    re.IGNORECASE,
+)
+
+DISTILLATION_SYSTEM_PROMPT = (
+    "You extract durable, reusable user preferences, coding conventions, architectural decisions, "
+    "or session summaries from a single developer prompt (in English, Arabic, or any language). "
+    "If the message contains a lasting rule, stack preference, or key project decision worth remembering "
+    "across future sessions, output ONE concise standalone sentence in the user's language (no markdown, "
+    "no bullets, max 200 chars). Otherwise output exactly NONE."
+)
 
 DistillationCompleter = Callable[[str], Awaitable[str | None]]
 
 _BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _is_compact_turn(user_text: str) -> bool:
+    return bool(_COMPACT_TRIGGER_RE.search(user_text))
+
+
+def _is_skipped_slash_command(user_text: str) -> bool:
+    stripped = user_text.lstrip()
+    if not stripped.startswith("/"):
+        return False
+    if _MEMORY_COMMAND_RE.match(stripped):
+        return True
+    return not _is_compact_turn(stripped)
 
 
 def extract_deterministic_facts(
@@ -65,8 +90,23 @@ def extract_deterministic_facts(
 ) -> list[tuple[MemoryKind, str, str, str]]:
     """Extract explicit durable facts/preferences/decisions from a user turn without blocking."""
     results: list[tuple[MemoryKind, str, str, str]] = []
-    if not user_text or user_text.lstrip().startswith("/"):
+    if not user_text or _is_skipped_slash_command(user_text):
         return results
+
+    if _is_compact_turn(user_text):
+        cleaned = " ".join(user_text.strip().split())
+        if len(cleaned) >= len("/compact"):
+            summary_snippet = cleaned[:240]
+            results.append(
+                (
+                    "session",
+                    project_scope,
+                    "session_summary",
+                    f"Compacted session context: {summary_snippet}",
+                )
+            )
+        if user_text.lstrip().startswith("/"):
+            return results
 
     for pattern, default_kind, category in _PREFERENCE_PATTERNS:
         for match in pattern.finditer(user_text):
@@ -81,17 +121,6 @@ def extract_deterministic_facts(
             scope = project_scope if kind == "project" else ""
             results.append((kind, scope, category, full_sentence))
 
-    if _COMPACT_TRIGGER_RE.search(user_text) and len(user_text) > 24:
-        summary_snippet = " ".join(user_text.strip().split())[:240]
-        results.append(
-            (
-                "session",
-                project_scope,
-                "session_summary",
-                f"Compacted session context: {summary_snippet}",
-            )
-        )
-
     return results
 
 
@@ -104,7 +133,7 @@ async def distill_turn_memories(
 ) -> list[MemoryRecord]:
     """Extract and upsert durable facts from a user turn or session compaction asynchronously."""
     user_text = extract_latest_user_text(request)
-    if not user_text or user_text.lstrip().startswith("/"):
+    if not user_text or _is_skipped_slash_command(user_text):
         return []
 
     project_scope = extract_project_scope(request, request_headers)

@@ -33,13 +33,18 @@ from free_claude_code.core.json_types import JsonObject, JsonValue
 from free_claude_code.core.version import package_version
 from free_claude_code.memory import (
     VALID_MEMORY_KINDS,
+    DuplicateMemoryError,
     MemoryKind,
     get_default_memory_store,
     get_default_session_memory_cache,
 )
 from typing import cast
 
-from .admin_security import require_loopback_admin
+from .admin_security import (
+    attach_admin_csrf_cookie,
+    get_admin_csrf_token,
+    require_loopback_admin,
+)
 from .dependencies import get_services
 from .ports import ApiServices
 
@@ -48,6 +53,7 @@ router = APIRouter()
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
 PACKAGE_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 _ADMIN_ASSET_VERSION_PLACEHOLDER = "__FCC_VERSION__"
+_ADMIN_CSRF_TOKEN_PLACEHOLDER = "__DIPO_CSRF_TOKEN__"
 _ADMIN_ASSET_MEDIA_TYPES = {
     ".js": "text/javascript",
     ".css": "text/css",
@@ -120,9 +126,12 @@ def _asset_response(filename: str) -> FileResponse:
 
 def admin_page_response() -> HTMLResponse:
     template = _asset_path("index.html").read_text(encoding="utf-8")
-    return HTMLResponse(
-        template.replace(_ADMIN_ASSET_VERSION_PLACEHOLDER, package_version())
-    )
+    rendered = template.replace(
+        _ADMIN_ASSET_VERSION_PLACEHOLDER, package_version()
+    ).replace(_ADMIN_CSRF_TOKEN_PLACEHOLDER, get_admin_csrf_token())
+    response = HTMLResponse(rendered)
+    attach_admin_csrf_cookie(response)
+    return response
 
 
 @router.get("/admin", include_in_schema=False)
@@ -174,7 +183,7 @@ async def admin_status(
     response: Response,
     services: ApiServices = Depends(get_services),
 ):
-    require_loopback_admin(request)
+    require_loopback_admin(request, allow_cross_port_origin=True)
     # A local Admin page may reconnect after Apply changes the listening port.
     # The existing security check admits only loopback callers and origins.
     if origin := request.headers.get("origin"):
@@ -571,6 +580,8 @@ async def create_admin_memory(
             category=payload.category,
             tags=payload.tags,
         )
+    except DuplicateMemoryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     get_default_session_memory_cache().invalidate()
@@ -590,19 +601,21 @@ async def update_admin_memory(
             detail=f"Invalid memory kind: {payload.kind!r}",
         )
     store = get_default_memory_store()
-    if store.get_memory(memory_id) is None:
-        raise HTTPException(status_code=404, detail="Memory entry not found")
     try:
-        record = store.upsert_memory(
-            memory_id=memory_id,
+        record = store.update_memory(
+            memory_id,
             content=payload.content,
             kind=cast(MemoryKind, payload.kind),
             project_scope=payload.project_scope,
             category=payload.category,
             tags=payload.tags,
         )
+    except DuplicateMemoryError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail="Memory entry not found")
     get_default_session_memory_cache().invalidate()
     return _no_store({"memory": record.as_dict(), "stats": store.stats()})
 

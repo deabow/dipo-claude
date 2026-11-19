@@ -189,6 +189,7 @@ class MessagingService:
             telegram_proxy_url=settings.telegram_proxy_url,
             discord_bot_token=settings.discord_bot_token,
             allowed_discord_channels=settings.allowed_discord_channels,
+            allowed_discord_user_ids=settings.allowed_discord_user_ids,
             transcriber=self._transcriber,
             messaging_rate_limit=settings.messaging_rate_limit,
             messaging_rate_window=settings.messaging_rate_window,

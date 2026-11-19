@@ -6,7 +6,7 @@
 
 *Engineered & Customized by **Mohamed Dipo***
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-0891b2.svg?style=for-the-badge)](https://github.com/YOUR_GITHUB_USERNAME/dipo-claude-code/blob/main/LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-0891b2.svg?style=for-the-badge)](https://github.com/mohameddipo/dipo-claude-code/blob/main/LICENSE)
 [![Python >=3.12](https://img.shields.io/badge/python-%3E%3D3.12-06b6d4.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Testing: Pytest](https://img.shields.io/badge/Testing-Pytest-10b981.svg?style=for-the-badge)](https://github.com/pytest-dev/pytest)
 [![Formatter: Ruff](https://img.shields.io/badge/Formatter-ruff-0284c7.svg?style=for-the-badge)](https://github.com/astral-sh/ruff)
@@ -51,7 +51,7 @@ Engineered specifically to make local models (**Ollama**, **LM Studio**, **llama
 Clone the repository and install **Dipo Code** in editable mode (Python 3.12+ supported):
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/dipo-claude-code.git
+git clone https://github.com/mohameddipo/dipo-claude-code.git
 cd dipo-claude-code
 pip install -e . --no-build-isolation
 ```
@@ -154,4 +154,4 @@ pytest -o addopts="" --noconftest tests/memory/test_memory_layer.py tests/provid
 ## License & Attribution
 
 Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
-Customized, extended, and maintained by **Mohamed Dipo** ([`https://github.com/YOUR_GITHUB_USERNAME/dipo-claude-code`](https://github.com/YOUR_GITHUB_USERNAME/dipo-claude-code)).
+Customized, extended, and maintained by **Mohamed Dipo** ([`https://github.com/mohameddipo/dipo-claude-code`](https://github.com/mohameddipo/dipo-claude-code)).

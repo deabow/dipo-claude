@@ -1,5 +1,7 @@
 """FCC-owned ChatGPT credential lifecycle."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import json
@@ -150,7 +152,7 @@ def saved_connection_state() -> str:
             if _read_saved_credentials(openai_auth_path())
             else "disconnected"
         )
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return "unavailable"
 
 
@@ -511,17 +513,29 @@ class OpenAIAuthManager:
         if os.name != "nt":
             os.chmod(path.parent, 0o700)
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        payload = json.dumps(
+            {"version": 1, "credentials": credentials.as_json()},
+            indent=2,
+        )
         try:
-            temporary.write_text(
-                json.dumps(
-                    {"version": 1, "credentials": credentials.as_json()},
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
-            os.chmod(temporary, 0o600)
+            if os.name != "nt":
+                fd = os.open(
+                    temporary,
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                    0o600,
+                )
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            else:
+                with temporary.open("x", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
             os.replace(temporary, path)
-            os.chmod(path, 0o600)
+            if os.name != "nt":
+                os.chmod(path, 0o600)
         finally:
             temporary.unlink(missing_ok=True)
 

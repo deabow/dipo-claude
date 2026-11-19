@@ -16,11 +16,11 @@ class PystrayDesktopTray:
     def __init__(self, controller: DesktopController) -> None:
         self._controller = controller
         self._icon = Icon(
-            "free-claude-code",
+            "dipo-code",
             _create_icon(),
-            "Free Claude Code",
+            "Dipo Code",
             Menu(
-                MenuItem("Open Admin", self._open_admin, default=True),
+                MenuItem("Open Dipo Admin", self._open_admin, default=True),
                 MenuItem("Check Server Status", self._check_status),
                 MenuItem("Restart Server", self._restart_server),
                 Menu.SEPARATOR,
@@ -44,7 +44,7 @@ class PystrayDesktopTray:
     def _check_status(self, _icon: Icon, _item: MenuItem) -> None:
         self._icon.notify(
             f"Server is {self._controller.status}.",
-            "Free Claude Code",
+            "Dipo Code",
         )
 
     def _restart_server(self, _icon: Icon, _item: MenuItem) -> None:

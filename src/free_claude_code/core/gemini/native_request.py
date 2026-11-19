@@ -130,6 +130,19 @@ def apply_reasoning(
     elif (budget := policy.numeric_budget_tokens) is not None:
         thinking.pop("thinkingLevel", None)
         thinking["thinkingBudget"] = budget
+    elif policy.effort is not None and not native:
+        _EFFORT_TO_GEMINI_BUDGET = {
+            "minimal": 1024,
+            "low": 2048,
+            "medium": 8192,
+            "high": 16384,
+            "xhigh": 24576,
+            "max": 24576,
+        }
+        mapped_budget = _EFFORT_TO_GEMINI_BUDGET.get(policy.effort.value)
+        if mapped_budget is not None:
+            thinking.pop("thinkingLevel", None)
+            thinking["thinkingBudget"] = mapped_budget
 
 
 def _tool_config(choice: Any, *, responses: bool = False) -> dict[str, Any]:

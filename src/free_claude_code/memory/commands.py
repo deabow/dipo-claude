@@ -189,19 +189,44 @@ def execute_memory_command(
                 response_text=f"Cleared {removed} memory entries from persistent storage.",
                 mutated=removed > 0,
             )
-        removed = store.delete_matching(arg, project_scope=project_scope or None)
-        if removed == 0 and project_scope:
-            removed = store.delete_matching(arg, project_scope=None)
+        target_arg = arg
+        target_kind: str | None = None
+        target_scope: str | None = project_scope or None
+        if target_arg.lower().startswith("--global"):
+            target_kind = "global"
+            target_scope = None
+            target_arg = target_arg[len("--global") :].strip()
+        elif target_arg.lower().startswith("--project"):
+            target_kind = "project"
+            target_arg = target_arg[len("--project") :].strip()
+        if not target_arg:
+            return MemoryCommandResult(
+                command="forget",
+                response_text=(
+                    "Usage: `/forget [--global|--project] <memory_id | keyword | --all>`"
+                ),
+                mutated=False,
+            )
+        removed = store.delete_matching(
+            target_arg,
+            project_scope=target_scope,
+            kind=target_kind,
+        )
         if removed > 0:
             cache.invalidate(session_id)
             return MemoryCommandResult(
                 command="forget",
-                response_text=f"Removed {removed} matching memory entry(s) for `{arg}`.",
+                response_text=f"Removed {removed} matching memory entry(s) for `{target_arg}`.",
                 mutated=True,
             )
+        scope_hint = (
+            f" in project `{project_scope}` (use `/forget --global {target_arg}` or exact memory ID to remove global entries)"
+            if target_scope
+            else ""
+        )
         return MemoryCommandResult(
             command="forget",
-            response_text=f"No matching memory found for `{arg}`.",
+            response_text=f"No matching memory found for `{target_arg}`{scope_hint}.",
             mutated=False,
         )
 

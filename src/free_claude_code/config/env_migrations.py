@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import secrets
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -206,7 +207,8 @@ def consolidate_managed_config(
             normalized = normalize_retired_model_settings(
                 base_values, preserve_empty_overrides=False
             )
-            if normalized == base_values:
+            token_generated = _ensure_random_proxy_auth_token(normalized)
+            if normalized == base_values and not token_generated:
                 return ConfigMigrationResult(changed=False)
             atomic_write_managed_config(normalized, path=managed)
             _log_model_repairs(base_values, normalized)
@@ -216,6 +218,7 @@ def consolidate_managed_config(
                 base_values, preserve_empty_overrides=False
             )
             normalized = _normalize_credential_lists(repaired, process)
+            _ensure_random_proxy_auth_token(normalized)
             normalized[FCC_CONFIG_SCHEMA_ENV] = CONFIG_SCHEMA_VERSION
             atomic_write_managed_config(normalized, path=managed)
             _log_model_repairs(base_values, repaired)
@@ -249,6 +252,7 @@ def consolidate_managed_config(
         values.pop(key, None)
     values.pop(FCC_CONFIG_SCHEMA_ENV, None)
     _materialize_auth_state(values, process, had_legacy_state=base_path is not None)
+    _ensure_random_proxy_auth_token(values)
     for key in tuple(values):
         if key in known and key != FCC_CONFIG_SCHEMA_ENV and not values[key].strip():
             values.pop(key)
@@ -327,15 +331,26 @@ def atomic_write_managed_config(
     if mask_secrets:
         return rendered
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        os.chmod(target.parent, 0o700)
     temp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with temp_path.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(rendered)
-            handle.flush()
-            os.fsync(handle.fileno())
         if os.name != "nt":
-            temp_path.chmod(0o600)
+            fd = os.open(
+                temp_path,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(rendered)
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:
+            with temp_path.open("x", encoding="utf-8", newline="\n") as handle:
+                handle.write(rendered)
+                handle.flush()
+                os.fsync(handle.fileno())
         os.replace(temp_path, target)
         if os.name != "nt":
             target.chmod(0o600)
@@ -349,14 +364,14 @@ def render_managed_config(
     *,
     mask_secrets: bool = False,
 ) -> str:
-    """Render sparse canonical FCC configuration."""
+    """Render sparse canonical Dipo Code configuration."""
 
     known = recognized_env_keys()
     secret_keys = secret_env_keys()
     canonical = dict(values)
     canonical[FCC_CONFIG_SCHEMA_ENV] = CONFIG_SCHEMA_VERSION
     lines = [
-        "# Managed by Free Claude Code.",
+        "# Managed by Dipo Code.",
         "# Edit settings in /admin when possible.",
         f"{FCC_CONFIG_SCHEMA_ENV}={CONFIG_SCHEMA_VERSION}",
     ]
@@ -459,6 +474,15 @@ def _migrated_values(text: str) -> dict[str, str]:
     for migration in ENV_MIGRATIONS:
         migrated, _ = migrate_env_setting_in_text(migrated, migration)
     return dotenv_values_from_text(migrated)
+
+
+def _ensure_random_proxy_auth_token(values: dict[str, str]) -> bool:
+    """Ensure ANTHROPIC_AUTH_TOKEN is a non-empty cryptographically random secret."""
+    existing = values.get(ANTHROPIC_AUTH_TOKEN_ENV, "").strip()
+    if existing and existing != "freecc":
+        return False
+    values[ANTHROPIC_AUTH_TOKEN_ENV] = secrets.token_hex(32)
+    return True
 
 
 def _materialize_auth_state(

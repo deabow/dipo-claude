@@ -1,6 +1,9 @@
 """Lightweight local SQLite + FTS5 persistent cross-session memory store."""
 
+from __future__ import annotations
+
 import hashlib
+import os
 import re
 import sqlite3
 import threading
@@ -14,7 +17,12 @@ from free_claude_code.core.json_types import JsonObject
 
 from .models import VALID_MEMORY_KINDS, MemoryKind, MemoryRecord
 
-_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]{2,}")
+_FTS_TOKEN_RE = re.compile(r"[\w]{2,}", re.UNICODE)
+_WINDOWS_DRIVE_RE = re.compile(r"^([A-Za-z]):(/|$)")
+
+
+class DuplicateMemoryError(ValueError):
+    """Raised when updating a memory collides with another memory's fingerprint."""
 _STOP_WORDS = frozenset(
     {
         "the",
@@ -50,12 +58,41 @@ _STOP_WORDS = frozenset(
 )
 
 
+def _detect_git_root(path_text: str) -> str | None:
+    """Walk up from an existing local directory to find the enclosing Git repository root."""
+    try:
+        candidate = Path(path_text)
+        if not candidate.exists():
+            return None
+        current = candidate if candidate.is_dir() else candidate.parent
+        current = current.resolve()
+        for parent in (current, *current.parents):
+            if (parent / ".git").exists():
+                return str(parent)
+    except OSError:
+        return None
+    return None
+
+
 def normalize_project_scope(scope: str | None) -> str:
-    """Normalize a working directory or project path for consistent lookup."""
+    """Normalize a working directory or project path for consistent cross-platform lookup."""
     if not scope or not scope.strip():
         return ""
-    cleaned = scope.strip().replace("\\", "/").rstrip("/")
+    raw = scope.strip()
+    git_root = _detect_git_root(raw)
+    cleaned = (git_root if git_root is not None else raw).replace("\\", "/")
+    cleaned = _WINDOWS_DRIVE_RE.sub(
+        lambda m: f"{m.group(1).lower()}:{m.group(2)}",
+        cleaned,
+    )
+    if len(cleaned) > 1 and not (len(cleaned) == 3 and cleaned[1:] == ":/"):
+        cleaned = cleaned.rstrip("/")
     return cleaned
+
+
+def _escape_like(value: str) -> str:
+    """Escape SQLite LIKE wildcard characters (\\, %, _)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _utc_now_iso() -> str:
@@ -97,8 +134,24 @@ class MemoryStore:
 
     def _connect(self) -> sqlite3.Connection:
         path = self.db_path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name != "nt":
+            try:
+                os.chmod(path.parent, 0o700)
+            except OSError:
+                pass
         conn = sqlite3.connect(str(path), timeout=10.0)
+        if os.name != "nt":
+            for db_file in (
+                path,
+                path.with_name(f"{path.name}-wal"),
+                path.with_name(f"{path.name}-shm"),
+            ):
+                if db_file.exists():
+                    try:
+                        os.chmod(db_file, 0o600)
+                    except OSError:
+                        pass
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
@@ -180,8 +233,8 @@ class MemoryStore:
             raise ValueError(f"Unsupported memory kind: {kind!r}")
 
         norm_scope = (
-            normalize_project_scope(project_scope)
-            if kind in {"project", "session"}
+            ""
+            if kind == "global"
             else normalize_project_scope(project_scope)
         )
         cleaned_category = category.strip() or "general"
@@ -208,31 +261,44 @@ class MemoryStore:
                     if existing is not None:
                         record_id = str(existing["id"])
                         created_at = str(existing["created_at"])
-                        conn.execute(
-                            """
-                            UPDATE memories
-                            SET fingerprint = ?,
-                                kind = ?,
-                                project_scope = ?,
-                                category = ?,
-                                content = ?,
-                                tags = ?,
-                                source_session_id = COALESCE(?, source_session_id),
-                                updated_at = ?
-                            WHERE id = ?
-                            """,
-                            (
-                                fingerprint,
-                                kind,
-                                norm_scope,
-                                cleaned_category,
-                                cleaned_content,
-                                cleaned_tags,
-                                source_session_id,
-                                now,
-                                record_id,
-                            ),
-                        )
+                        conflict = conn.execute(
+                            "SELECT id FROM memories WHERE fingerprint = ? AND id != ?",
+                            (fingerprint, record_id),
+                        ).fetchone()
+                        if conflict is not None:
+                            raise DuplicateMemoryError(
+                                "A memory with identical content and scope already exists."
+                            )
+                        try:
+                            conn.execute(
+                                """
+                                UPDATE memories
+                                SET fingerprint = ?,
+                                    kind = ?,
+                                    project_scope = ?,
+                                    category = ?,
+                                    content = ?,
+                                    tags = ?,
+                                    source_session_id = COALESCE(?, source_session_id),
+                                    updated_at = ?
+                                WHERE id = ?
+                                """,
+                                (
+                                    fingerprint,
+                                    kind,
+                                    norm_scope,
+                                    cleaned_category,
+                                    cleaned_content,
+                                    cleaned_tags,
+                                    source_session_id,
+                                    now,
+                                    record_id,
+                                ),
+                            )
+                        except sqlite3.IntegrityError as exc:
+                            raise DuplicateMemoryError(
+                                "A memory with identical content and scope already exists."
+                            ) from exc
                         conn.execute(
                             "DELETE FROM memories_fts WHERE id = ?",
                             (record_id,),
@@ -240,26 +306,31 @@ class MemoryStore:
                     else:
                         record_id = memory_id or f"mem_{uuid.uuid4().hex[:12]}"
                         created_at = now
-                        conn.execute(
-                            """
-                            INSERT INTO memories (
-                                id, fingerprint, kind, project_scope, category,
-                                content, tags, source_session_id, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                record_id,
-                                fingerprint,
-                                kind,
-                                norm_scope,
-                                cleaned_category,
-                                cleaned_content,
-                                cleaned_tags,
-                                source_session_id,
-                                created_at,
-                                now,
-                            ),
-                        )
+                        try:
+                            conn.execute(
+                                """
+                                INSERT INTO memories (
+                                    id, fingerprint, kind, project_scope, category,
+                                    content, tags, source_session_id, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    record_id,
+                                    fingerprint,
+                                    kind,
+                                    norm_scope,
+                                    cleaned_category,
+                                    cleaned_content,
+                                    cleaned_tags,
+                                    source_session_id,
+                                    created_at,
+                                    now,
+                                ),
+                            )
+                        except sqlite3.IntegrityError as exc:
+                            raise DuplicateMemoryError(
+                                "A memory with identical content and scope already exists."
+                            ) from exc
 
                     conn.execute(
                         """
@@ -282,6 +353,30 @@ class MemoryStore:
                     return self._row_to_record(row)
             finally:
                 conn.close()
+
+    def update_memory(
+        self,
+        memory_id: str,
+        *,
+        content: str,
+        kind: MemoryKind = "global",
+        project_scope: str | None = None,
+        category: str = "general",
+        tags: str = "",
+        source_session_id: str | None = None,
+    ) -> MemoryRecord | None:
+        """Update an existing memory entry by ID, raising DuplicateMemoryError on fingerprint collision."""
+        if self.get_memory(memory_id) is None:
+            return None
+        return self.upsert_memory(
+            memory_id=memory_id,
+            content=content,
+            kind=kind,
+            project_scope=project_scope,
+            category=category,
+            tags=tags,
+            source_session_id=source_session_id,
+        )
 
     def get_memory(self, memory_id: str) -> MemoryRecord | None:
         with self._lock:
@@ -524,8 +619,9 @@ class MemoryStore:
         query: str,
         *,
         project_scope: str | None = None,
+        kind: str | None = None,
     ) -> int:
-        """Delete memories by ID prefix or substring/FTS match."""
+        """Delete memories by exact ID, escaped ID prefix, or escaped substring match."""
         target = query.strip()
         if not target:
             return 0
@@ -543,12 +639,20 @@ class MemoryStore:
                         conn.execute("DELETE FROM memories_fts WHERE id = ?", (mem_id,))
                         return 1
 
-                    like_pattern = f"%{target}%"
-                    sql = "SELECT id FROM memories WHERE (content LIKE ? OR tags LIKE ? OR id LIKE ?)"
-                    params: list[object] = [like_pattern, like_pattern, f"{target}%"]
-                    if project_scope:
+                    escaped = _escape_like(target)
+                    like_pattern = f"%{escaped}%"
+                    prefix_pattern = f"{escaped}%"
+                    sql = (
+                        "SELECT id FROM memories "
+                        "WHERE (content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\')"
+                    )
+                    params: list[object] = [like_pattern, like_pattern, prefix_pattern]
+                    if kind and kind in VALID_MEMORY_KINDS:
+                        sql += " AND kind = ?"
+                        params.append(kind)
+                    if project_scope is not None and project_scope.strip():
                         norm = normalize_project_scope(project_scope)
-                        sql += " AND (project_scope = ? OR project_scope = '')"
+                        sql += " AND project_scope = ?"
                         params.append(norm)
                     rows = conn.execute(sql, params).fetchall()
                     ids = [str(r["id"]) for r in rows]

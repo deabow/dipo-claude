@@ -1,6 +1,12 @@
 """Pure, validated application settings schema."""
 
+from __future__ import annotations
+
+import ipaddress
+import secrets
 from typing import Annotated
+
+from loguru import logger
 
 from pydantic import (
     BaseModel,
@@ -32,6 +38,16 @@ def _empty_to_none(value: object) -> object:
     if isinstance(value, str) and not value.strip():
         return None
     return value
+
+
+def _is_loopback_bind_host(host: str) -> bool:
+    normalized = host.strip().strip("[]").lower()
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 NonEmptyString = Annotated[
@@ -98,6 +114,10 @@ class Settings(BaseModel):
             "model_sonnet",
             "model_haiku",
             "model_fallbacks",
+            "model_fallbacks_fable",
+            "model_fallbacks_opus",
+            "model_fallbacks_sonnet",
+            "model_fallbacks_haiku",
         ):
             value = getattr(self, field)
             refs = value if isinstance(value, tuple) else (value,) if value else ()
@@ -429,6 +449,22 @@ class Settings(BaseModel):
         default=None,
         validation_alias="MODEL_FALLBACKS",
     )
+    model_fallbacks_fable: ModelFallbacks = Field(
+        default=None,
+        validation_alias="MODEL_FALLBACKS_FABLE",
+    )
+    model_fallbacks_opus: ModelFallbacks = Field(
+        default=None,
+        validation_alias="MODEL_FALLBACKS_OPUS",
+    )
+    model_fallbacks_sonnet: ModelFallbacks = Field(
+        default=None,
+        validation_alias="MODEL_FALLBACKS_SONNET",
+    )
+    model_fallbacks_haiku: ModelFallbacks = Field(
+        default=None,
+        validation_alias="MODEL_FALLBACKS_HAIKU",
+    )
 
     # ==================== Per-Provider Proxy ====================
     openai_proxy: OptionalNonEmptyString = Field(
@@ -731,6 +767,9 @@ class Settings(BaseModel):
     allowed_discord_channels: OptionalNonEmptyString = Field(
         default=None, validation_alias="ALLOWED_DISCORD_CHANNELS"
     )
+    allowed_discord_user_ids: OptionalNonEmptyString = Field(
+        default=None, validation_alias="ALLOWED_DISCORD_USER_IDS"
+    )
     allowed_dir: OptionalNonEmptyString = Field(
         default=None,
         validation_alias="ALLOWED_DIR",
@@ -739,8 +778,20 @@ class Settings(BaseModel):
         default=None, validation_alias="MAX_MESSAGE_LOG_ENTRIES_PER_CHAT"
     )
 
+    # ==================== Persistent Memory ====================
+    memory_max_tokens: int = Field(
+        default=1200,
+        ge=128,
+        le=16000,
+        validation_alias="MEMORY_MAX_TOKENS",
+    )
+    memory_llm_distillation_enabled: bool = Field(
+        default=True,
+        validation_alias="MEMORY_LLM_DISTILLATION_ENABLED",
+    )
+
     # ==================== Server ====================
-    host: NonEmptyString = Field(default="0.0.0.0", validation_alias="HOST")
+    host: NonEmptyString = Field(default="127.0.0.1", validation_alias="HOST")
     port: int = Field(default=8082, validation_alias="PORT")
     open_admin_browser: bool = Field(default=True, validation_alias="FCC_OPEN_BROWSER")
     proxy_auth_enabled: bool = Field(
@@ -748,7 +799,7 @@ class Settings(BaseModel):
         validation_alias="PROXY_AUTH_ENABLED",
     )
     proxy_auth_token: NonEmptyString = Field(
-        default="freecc",
+        default_factory=lambda: secrets.token_hex(32),
         validation_alias="ANTHROPIC_AUTH_TOKEN",
     )
 
@@ -831,7 +882,13 @@ class Settings(BaseModel):
             return None
         return _validate_model_ref(v)
 
-    @field_validator("model_fallbacks")
+    @field_validator(
+        "model_fallbacks",
+        "model_fallbacks_fable",
+        "model_fallbacks_opus",
+        "model_fallbacks_sonnet",
+        "model_fallbacks_haiku",
+    )
     @classmethod
     def validate_model_fallbacks(
         cls, value: tuple[ModelFallback, ...] | None
@@ -844,6 +901,16 @@ class Settings(BaseModel):
                 "MODEL_FALLBACKS must not contain duplicate model/key pairs."
             )
         return value
+
+    @model_validator(mode="after")
+    def enforce_non_loopback_proxy_auth(self) -> Settings:
+        if not _is_loopback_bind_host(self.host) and not self.proxy_auth_enabled:
+            logger.warning(
+                "HOST={} is non-loopback; enforcing PROXY_AUTH_ENABLED=True for security.",
+                self.host,
+            )
+            object.__setattr__(self, "proxy_auth_enabled", True)
+        return self
 
     @model_validator(mode="after")
     def check_nvidia_nim_api_key(self) -> Settings:

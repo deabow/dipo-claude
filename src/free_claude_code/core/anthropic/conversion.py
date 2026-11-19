@@ -288,15 +288,62 @@ def _openai_user_image_part(block: Any) -> JsonObject:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
+def _openai_user_document_part(block: Any) -> JsonObject:
+    """Convert one Anthropic document block (base64 PDF, text, or URL) for OpenAI/OpenRouter."""
+    source = get_block_attr(block, "source", {})
+    if not isinstance(source, dict):
+        raise OpenAIConversionError("Anthropic document block is missing a valid source object.")
+    source_type = source.get("type")
+    title = get_block_attr(block, "title", None)
+    filename = str(title).strip() if isinstance(title, str) and title.strip() else "document.pdf"
+
+    if source_type == "base64":
+        media_type = source.get("media_type") or "application/pdf"
+        data = source.get("data")
+        if not isinstance(data, str) or not data.strip():
+            raise OpenAIConversionError("Anthropic base64 document block has empty data.")
+        return {
+            "type": "file",
+            "file": {
+                "filename": filename,
+                "file_data": f"data:{media_type};base64,{data}",
+            },
+        }
+    if source_type == "text":
+        data = source.get("data")
+        text_body = str(data) if data is not None else ""
+        header = f"[Document: {title}]\n" if isinstance(title, str) and title.strip() else ""
+        return {"type": "text", "text": f"{header}{text_body}"}
+    if source_type == "url":
+        url = source.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise OpenAIConversionError("Anthropic URL document block has empty url.")
+        return {
+            "type": "file",
+            "file": {
+                "filename": filename,
+                "file_url": url.strip(),
+            },
+        }
+    raise OpenAIConversionError(
+        f"OpenAI chat conversion does not support document source type {source_type!r}."
+    )
+
+
 @dataclass(frozen=True)
 class _OpenAIChatToolResult:
     tool_message: JsonObject
     rich_user_message: JsonObject | None = None
 
 
-def _openai_chat_tool_result(block: Any) -> _OpenAIChatToolResult:
+def _openai_chat_tool_result(
+    block: Any,
+    *,
+    preserve_cache_control: bool = False,
+) -> _OpenAIChatToolResult:
     tool_id = get_block_attr(block, "tool_use_id")
     tool_content = get_block_attr(block, "content", "")
+    cache_control = _block_cache_control(block) if preserve_cache_control else None
     try:
         decomposed = decompose_tool_result_content(tool_content)
     except AnthropicImageSourceError as exc:
@@ -304,11 +351,26 @@ def _openai_chat_tool_result(block: Any) -> _OpenAIChatToolResult:
 
     if not decomposed.has_images:
         serialized = serialize_tool_result_content(tool_content)
+        text_value = serialized if serialized else ""
+        if cache_control is not None:
+            return _OpenAIChatToolResult(
+                tool_message={
+                    "role": "tool",
+                    "tool_call_id": tool_id,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": text_value,
+                            "cache_control": cache_control,
+                        }
+                    ],
+                }
+            )
         return _OpenAIChatToolResult(
             tool_message={
                 "role": "tool",
                 "tool_call_id": tool_id,
-                "content": serialized if serialized else "",
+                "content": text_value,
             }
         )
 
@@ -320,6 +382,8 @@ def _openai_chat_tool_result(block: Any) -> _OpenAIChatToolResult:
             rich_parts.append({"type": "text", "text": part.text})
         elif isinstance(part, ToolResultImage):
             rich_parts.append({"type": "image_url", "image_url": {"url": part.url}})
+    if cache_control is not None and rich_parts:
+        rich_parts[-1] = {**rich_parts[-1], "cache_control": cache_control}
 
     return _OpenAIChatToolResult(
         tool_message={
@@ -462,7 +526,10 @@ class _OpenAIChatHistoryLedger:
                 )
             )
             return
-        converted = _openai_chat_tool_result(block)
+        converted = _openai_chat_tool_result(
+            block,
+            preserve_cache_control=self._preserve_cache_control,
+        )
         if self._has_pending_tool_id(tuid_s):
             self._tool_results[tuid_s] = converted
         else:
@@ -922,9 +989,22 @@ class AnthropicToOpenAIConverter:
                 ):
                     part["cache_control"] = cache_control
                 content_parts.append(part)
+            elif block_type == "document":
+                flush_tool_results()
+                part = dict(_openai_user_document_part(block))
+                if preserve_cache_control and (
+                    cache_control := _block_cache_control(block)
+                ):
+                    part["cache_control"] = cache_control
+                content_parts.append(part)
             elif block_type == "tool_result":
                 flush_content()
-                tool_results.append(_openai_chat_tool_result(block))
+                tool_results.append(
+                    _openai_chat_tool_result(
+                        block,
+                        preserve_cache_control=preserve_cache_control,
+                    )
+                )
 
         flush_tool_results()
         flush_content()
@@ -935,9 +1015,11 @@ class AnthropicToOpenAIConverter:
         tools: list[Any],
         *,
         compact_descriptions: bool = False,
+        preserve_cache_control: bool = False,
     ) -> list[dict[str, Any]]:
-        return [
-            {
+        converted: list[dict[str, Any]] = []
+        for tool in tools:
+            entry: dict[str, Any] = {
                 "type": "function",
                 "function": {
                     "name": tool.name,
@@ -951,8 +1033,12 @@ class AnthropicToOpenAIConverter:
                     ),
                 },
             }
-            for tool in tools
-        ]
+            if preserve_cache_control and (
+                cache_control := _block_cache_control(tool)
+            ):
+                entry["cache_control"] = cache_control
+            converted.append(entry)
+        return converted
 
     @staticmethod
     def convert_tool_choice(tool_choice: Any) -> Any:
@@ -1043,7 +1129,10 @@ def build_base_request_body(
         body["tools"] = AnthropicToOpenAIConverter.convert_tools(
             tools,
             compact_descriptions=compact_tool_descriptions,
+            preserve_cache_control=preserve_cache_control,
         )
+    if preserve_cache_control and isinstance(request_data.cache_control, dict):
+        body["cache_control"] = deepcopy(request_data.cache_control)
     tool_choice = resolve_anthropic_tool_choice(tools, request_data.tool_choice)
     if tool_choice:
         body["tool_choice"] = AnthropicToOpenAIConverter.convert_tool_choice(

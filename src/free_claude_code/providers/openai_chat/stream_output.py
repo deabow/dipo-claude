@@ -1,5 +1,7 @@
 """Chat-source output writers for Anthropic Messages and OpenAI Responses."""
 
+from __future__ import annotations
+
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -420,12 +422,23 @@ class AnthropicChatStreamOutput(ChatStreamOutput):
         ]
 
     def _finish_success(self, *, stop_reason: str, usage: ChatStreamUsage) -> list[str]:
+        usage_fields = dict(usage.anthropic_fields)
+        if not usage_fields and usage.cached_tokens > 0:
+            from free_claude_code.core.anthropic.usage import (
+                anthropic_input_usage_fields,
+            )
+
+            usage_fields = anthropic_input_usage_fields(
+                usage.input_tokens,
+                cache_read_tokens=usage.cached_tokens,
+                cache_creation_tokens=None,
+            )
         return [
             self._ledger.message_delta(
                 self._ledger.final_stop_reason(stop_reason),
                 usage.output_tokens,
                 input_tokens=usage.input_tokens,
-                usage_fields=usage.anthropic_fields,
+                usage_fields=usage_fields,
             ),
             self._ledger.message_stop(),
         ]

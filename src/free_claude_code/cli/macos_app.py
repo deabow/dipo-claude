@@ -8,7 +8,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from importlib.metadata import metadata
+from importlib.metadata import PackageNotFoundError, metadata
 from importlib.resources import files
 from pathlib import Path
 
@@ -31,10 +31,16 @@ def runtime_settings() -> tuple[dict[str, str], str]:
             "The desktop app requires a GIL-enabled CPython release build."
         )
     version = platform.python_version()
-    requirement = metadata("free-claude-code")["Requires-Python"]
+    requirement = None
+    for dist_name in ("dipo-claude-code", "free-claude-code"):
+        try:
+            requirement = metadata(dist_name)["Requires-Python"]
+            break
+        except PackageNotFoundError:
+            continue
     if not requirement or version not in SpecifierSet(requirement):
         raise ValueError(
-            "The installed Python version does not match Free Claude Code."
+            "The installed Python version does not match Dipo Code."
         )
     architecture = platform.machine()
     if architecture not in {"arm64", "x86_64"}:

@@ -183,6 +183,8 @@ async def _create_messages_response(
             if isinstance(request_data, MessagesRequest)
             else request_data
         )
+        if not isinstance(request_data, MessagesRequest):
+            reject_inline_system_turns(raw, request_headers)
         model = raw.get("model")
         resolved = (
             router.resolve(model) if isinstance(model, str) and model.strip() else None
@@ -197,7 +199,6 @@ async def _create_messages_response(
                 raise InvalidRequestError(str(error)) from error
         else:
             if not isinstance(request_data, MessagesRequest):
-                reject_inline_system_turns(raw, request_headers)
                 try:
                     request_data = MessagesRequest.model_validate(raw)
                 except ValidationError as error:
@@ -344,13 +345,13 @@ async def count_tokens(
             else None
         )
         try:
+            reject_inline_system_turns(request_data, request.headers)
             if resolved is not None and supports_native_messages(
                 resolved.primary.provider_id
             ):
                 validate_messages_json(request_data)
                 counted = NativeTokenCountRequest.model_validate(request_data)
             else:
-                reject_inline_system_turns(request_data, request.headers)
                 counted = TokenCountRequest.model_validate(request_data)
         except NativeMessagesError as error:
             raise InvalidRequestError(str(error)) from error
@@ -361,7 +362,10 @@ async def count_tokens(
             ) from error
         await lease.wait_for_token_estimation()
         handler = TokenCountHandler(
-            lease.settings, model_router=model_router, token_counter=get_token_count
+            lease.settings,
+            model_router=model_router,
+            token_counter=get_token_count,
+            model_info_lookup=lease.model_info,
         )
         return handler.count(
             counted, request_id=get_request_id(request), resolved=resolved

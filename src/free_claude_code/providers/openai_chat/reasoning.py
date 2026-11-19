@@ -28,6 +28,15 @@ class NoReasoning:
     off_field = None
 
     def encode(self, body: dict[str, Any], policy: ReasoningPolicy) -> None:
+        del policy
+        for key in ("reasoning_effort", "reasoning", "thinking"):
+            body.pop(key, None)
+        extra = body.get("extra_body")
+        if isinstance(extra, dict):
+            for key in ("reasoning_effort", "reasoning", "thinking", "thinking_budget_tokens"):
+                extra.pop(key, None)
+            if not extra:
+                body.pop("extra_body", None)
         return
 
 
