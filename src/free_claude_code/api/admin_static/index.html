@@ -49,10 +49,53 @@
             <h2 id="pageTitle">Providers</h2>
             <span id="startupMessage" class="startup-message" role="status" hidden></span>
           </div>
+          <div class="topbar-actions">
+            <button id="copyProxyUrlButton" class="secondary-button topbar-pill-btn" type="button" title="Copy local proxy base URL">
+              Copy Proxy URL
+            </button>
+          </div>
         </header>
+
+        <section id="overviewTelemetryStrip" class="telemetry-strip" aria-label="Gateway overview">
+          <article class="telemetry-card telemetry-card--cyan">
+            <span class="telemetry-label">Gateway Endpoint</span>
+            <strong id="telemetryGatewayUrl" class="telemetry-value mono">http://127.0.0.1:8082</strong>
+            <span id="telemetryGatewayStatus" class="telemetry-sub">Loopback · Auth &amp; CSRF Active</span>
+          </article>
+          <article class="telemetry-card telemetry-card--emerald">
+            <span class="telemetry-label">Active Primary Model</span>
+            <strong id="telemetryPrimaryModel" class="telemetry-value mono">Loading…</strong>
+            <span id="telemetryTierSummary" class="telemetry-sub">Opus · Sonnet · Haiku routing</span>
+          </article>
+          <article class="telemetry-card telemetry-card--cobalt">
+            <span class="telemetry-label">Configured Providers</span>
+            <strong id="telemetryProviderCount" class="telemetry-value mono">—</strong>
+            <span id="telemetryProviderSub" class="telemetry-sub">60+ supported engines</span>
+          </article>
+          <article class="telemetry-card telemetry-card--amber" id="telemetryMemoryCard" role="button" tabindex="0" title="Open Persistent Memory Manager">
+            <span class="telemetry-label">Persistent Memory</span>
+            <strong id="telemetryMemoryCount" class="telemetry-value mono">—</strong>
+            <span id="telemetryMemorySub" class="telemetry-sub">SQLite WAL + Unicode FTS5</span>
+          </article>
+        </section>
 
         <div id="adminViews" class="admin-views">
           <section id="view-providers" class="admin-view active" data-view="providers">
+            <div class="provider-toolbar">
+              <div class="provider-search-wrap">
+                <input
+                  id="providerSearchInput"
+                  class="provider-search-input"
+                  type="search"
+                  placeholder="Filter 60+ providers by name or ID (e.g. open_router, ollama, gemini)…"
+                  aria-label="Filter providers"
+                />
+              </div>
+              <div class="provider-filter-pills" role="group" aria-label="Provider filter">
+                <button type="button" class="filter-pill active" data-provider-filter="all">All</button>
+                <button type="button" class="filter-pill" data-provider-filter="configured">Configured Only</button>
+              </div>
+            </div>
             <div id="providerGroups"></div>
             <div
               id="providersSections"

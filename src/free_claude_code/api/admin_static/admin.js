@@ -248,6 +248,8 @@ async function load({ providersOnly = false } = {}) {
   if (!providersOnly) renderNav();
   state.providerChecks.clear();
   renderProviders(config.provider_status);
+  updateOverviewTelemetry();
+  void refreshOverviewMemoryStats();
   if (!providersOnly) renderSections(config.sections, config.fields);
   document.querySelectorAll(".model-list-editor").forEach((element) => element.modelListEditor.refreshKeyOptions());
   byId("configPath").textContent = config.paths.managed;
@@ -316,8 +318,15 @@ function setActiveView(viewId, { scroll = false } = {}) {
   if (scroll) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-  if (activeView.id === "code") window.CodeSessions.activate(window.location.pathname);
-  else window.CodeSessions.deactivate();
+  if (activeView.id === "code") {
+    const strip = byId("overviewTelemetryStrip");
+    if (strip) strip.hidden = true;
+    window.CodeSessions.activate(window.location.pathname);
+  } else {
+    const strip = byId("overviewTelemetryStrip");
+    if (strip) strip.hidden = false;
+    window.CodeSessions.deactivate();
+  }
   if (activeView.id === "integrations") {
     refreshClaudeIntegration();
     refreshClaudeOnboarding();
@@ -394,7 +403,139 @@ function renderProviders(providerStatus) {
   custom.append(header, empty, grid);
   container.appendChild(custom);
   providerStatus.forEach(updateProviderCard);
+  applyProviderFilters();
 }
+
+let _providerFilterMode = "all";
+let _providerFilterQuery = "";
+
+function applyProviderFilters() {
+  const query = _providerFilterQuery.trim().toLowerCase();
+  document.querySelectorAll("[data-provider]").forEach((card) => {
+    const id = (card.dataset.provider || "").toLowerCase();
+    const title = (card.textContent || "").toLowerCase();
+    const matchesQuery = !query || id.includes(query) || title.includes(query);
+    const parentSubgroup = card.closest("[data-provider-subgroup]");
+    const isConfigured =
+      !parentSubgroup || parentSubgroup.dataset.providerSubgroup === "configured";
+    const matchesMode = _providerFilterMode === "all" || isConfigured;
+    card.hidden = !(matchesQuery && matchesMode);
+  });
+}
+
+function updateOverviewTelemetry() {
+  const urlEl = byId("telemetryGatewayUrl");
+  const statusEl = byId("telemetryGatewayStatus");
+  const modelEl = byId("telemetryPrimaryModel");
+  const tierEl = byId("telemetryTierSummary");
+  const countEl = byId("telemetryProviderCount");
+  const subEl = byId("telemetryProviderSub");
+  if (!state.config || !urlEl) return;
+
+  urlEl.textContent = window.location.origin;
+  const authEnabled = state.fields.get("PROXY_AUTH_ENABLED")?.value === "true";
+  if (statusEl) {
+    statusEl.textContent = authEnabled
+      ? "Proxy Auth + CSRF Protected"
+      : "Loopback · CSRF Protected";
+  }
+  const primaryModel = state.fields.get("MODEL")?.value || "Not set";
+  if (modelEl) modelEl.textContent = primaryModel;
+
+  const opus = state.fields.get("MODEL_OPUS")?.value;
+  const sonnet = state.fields.get("MODEL_SONNET")?.value;
+  const haiku = state.fields.get("MODEL_HAIKU")?.value;
+  const overrides = [
+    opus ? "Opus" : null,
+    sonnet ? "Sonnet" : null,
+    haiku ? "Haiku" : null,
+  ].filter(Boolean);
+  if (tierEl) {
+    tierEl.textContent = overrides.length
+      ? `Tier overrides: ${overrides.join(" · ")}`
+      : "All tiers inherit primary model";
+  }
+
+  const providers = state.config.provider_status || [];
+  const configuredCount = providers.filter((p) => {
+    if (p.kind === "connected_account") {
+      return state.authStatuses.get(p.provider_id)?.connected;
+    }
+    return p.status === "configured";
+  }).length;
+  if (countEl) countEl.textContent = `${configuredCount} / ${providers.length} active`;
+  if (subEl) subEl.textContent = `${providers.length} supported providers`;
+}
+
+async function refreshOverviewMemoryStats() {
+  const countEl = byId("telemetryMemoryCount");
+  const subEl = byId("telemetryMemorySub");
+  if (!countEl) return;
+  try {
+    const data = await api("/admin/api/memories?limit=1");
+    const s = data.stats || {};
+    countEl.textContent = `${s.total ?? 0} memories`;
+    if (subEl) {
+      subEl.textContent = `${s.global ?? 0} global · ${s.project ?? 0} project · ${s.session ?? 0} session`;
+    }
+  } catch {
+    countEl.textContent = "Ready";
+  }
+}
+
+function wireOverviewAndToolbar() {
+  const copyBtn = byId("copyProxyUrlButton");
+  if (copyBtn && !copyBtn.dataset.wired) {
+    copyBtn.dataset.wired = "1";
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.origin);
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => {
+          copyBtn.textContent = prev;
+        }, 1500);
+      } catch {
+        showMessage(`Proxy URL: ${window.location.origin}`, "ok");
+      }
+    });
+  }
+
+  const memCard = byId("telemetryMemoryCard");
+  if (memCard && !memCard.dataset.wired) {
+    memCard.dataset.wired = "1";
+    memCard.addEventListener("click", () => navigateToView("memory"));
+    memCard.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        navigateToView("memory");
+      }
+    });
+  }
+
+  const searchInput = byId("providerSearchInput");
+  if (searchInput && !searchInput.dataset.wired) {
+    searchInput.dataset.wired = "1";
+    searchInput.addEventListener("input", () => {
+      _providerFilterQuery = searchInput.value;
+      applyProviderFilters();
+    });
+  }
+
+  document.querySelectorAll("[data-provider-filter]").forEach((pill) => {
+    if (pill.dataset.wired) return;
+    pill.dataset.wired = "1";
+    pill.addEventListener("click", () => {
+      _providerFilterMode = pill.dataset.providerFilter || "all";
+      document.querySelectorAll("[data-provider-filter]").forEach((btn) => {
+        btn.classList.toggle("active", btn === pill);
+      });
+      applyProviderFilters();
+    });
+  });
+}
+
+document.addEventListener("DOMContentLoaded", wireOverviewAndToolbar);
 
 function updateProviderCard(provider) {
   const oauth = provider.kind === "connected_account";
