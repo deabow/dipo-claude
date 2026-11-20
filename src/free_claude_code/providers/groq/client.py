@@ -15,6 +15,7 @@ from free_claude_code.core.reasoning import (
     ReasoningEffort,
     ReasoningPolicy,
 )
+from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 from free_claude_code.providers.admission import ProviderAdmissionController
 from free_claude_code.providers.base import ProviderConfig
 from free_claude_code.providers.history_negotiation import HistoryModeCache
@@ -100,9 +101,15 @@ class _ErrorCandidate:
 class GroqChatBehavior(OpenAIChatBehavior):
     """Groq Chat adaptation without HTTP ownership."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        vocabularies: dict[str, frozenset[str]] | None = None,
+    ) -> None:
         super().__init__(_PROFILE)
-        self._model_reasoning_vocabularies: dict[str, frozenset[str]] = {}
+        self._model_reasoning_vocabularies: dict[str, frozenset[str]] = (
+            vocabularies if vocabularies is not None else {}
+        )
 
     def failure_override(self, error: Exception) -> ExecutionFailure | None:
         if token_limit_message(error) is None:
@@ -195,12 +202,22 @@ class GroqProvider(OpenAIChatProvider):
         *,
         admission: ProviderAdmissionController,
         history_cache: HistoryModeCache | None = None,
+        adaptation_cache: ProviderAdaptationCache | None = None,
     ) -> None:
+        resolved_adaptation = adaptation_cache or (
+            history_cache.adaptation_cache if history_cache is not None else None
+        )
+        vocabularies = (
+            resolved_adaptation.reasoning_vocabularies("GROQ")
+            if resolved_adaptation is not None
+            else None
+        )
         super().__init__(
             config,
-            behavior=GroqChatBehavior(),
+            behavior=GroqChatBehavior(vocabularies=vocabularies),
             admission=admission,
             history_cache=history_cache,
+            adaptation_cache=resolved_adaptation,
         )
 
 

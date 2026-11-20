@@ -152,6 +152,7 @@ def telegram_voice_request_from_update(
         message_thread_id=thread_id,
         reply_to_message_id=reply_to,
         username=None,
+        file_size=getattr(voice, "file_size", None),
         download_to=_download_to,
         reply_text=_reply_text,
     )

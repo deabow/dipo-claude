@@ -37,6 +37,7 @@ from free_claude_code.core.trace import trace_event
 from free_claude_code.memory import (
     MemoryStore,
     SessionMemoryCache,
+    inject_memory_into_native_body,
     inject_memory_into_request,
 )
 
@@ -318,26 +319,36 @@ class ModelRouter:
         self,
         request: NativeMessagesRequest,
         resolved: ResolvedModelRoute,
+        *,
+        memory_store: MemoryStore | None = None,
+        session_memory_cache: SessionMemoryCache | None = None,
+        request_headers: Mapping[str, str] | None = None,
     ) -> RoutedNativeMessagesRequest:
-        eligible = tuple(
-            candidate
+        routed_request = request
+        if memory_store is not None:
+            updated_body = inject_memory_into_native_body(
+                request.body,
+                store=memory_store,
+                session_cache=session_memory_cache,
+                request_headers=request_headers,
+                max_tokens=self._settings.memory_max_tokens,
+            )
+            if updated_body != request.body:
+                routed_request = NativeMessagesRequest(updated_body)
+        translated_fallbacks = tuple(
+            candidate.target.provider_model_ref
             for candidate in resolved.fallbacks
-            if supports_native_messages(candidate.target.provider_id)
+            if not supports_native_messages(candidate.target.provider_id)
         )
         trace_event(
             stage="routing",
             event="free_claude_code.api.route.messages_contract",
             source="application",
             contract="native",
-            excluded_fallbacks=tuple(
-                candidate.target.provider_model_ref
-                for candidate in resolved.fallbacks
-                if candidate not in eligible
-            ),
+            excluded_fallbacks=(),
+            translated_fallbacks=translated_fallbacks,
         )
-        return RoutedNativeMessagesRequest(
-            request, replace(resolved, fallbacks=eligible)
-        )
+        return RoutedNativeMessagesRequest(routed_request, resolved)
 
     def resolve_messages_request(
         self,

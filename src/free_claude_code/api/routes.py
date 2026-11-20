@@ -222,7 +222,13 @@ async def _create_messages_response(
         if native:
             assert resolved is not None
             response = await handler.create_native(
-                router.route_native_messages(native_request, resolved),
+                router.route_native_messages(
+                    native_request,
+                    resolved,
+                    memory_store=handler._memory_store,
+                    session_memory_cache=handler._session_memory_cache,
+                    request_headers=request_headers,
+                ),
                 request_id=request_id,
             )
         else:

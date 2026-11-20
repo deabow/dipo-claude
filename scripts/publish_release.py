@@ -29,7 +29,7 @@ def command(args: list[str], *, cwd: Path | None = None) -> str:
 
 
 def distribution_names(version: str) -> tuple[str, str]:
-    stem = f"free_claude_code-{version}"
+    stem = f"dipo_claude_code-{version}"
     return f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"
 
 

@@ -8,9 +8,11 @@ from loguru import logger
 
 from free_claude_code.config.reasoning import ReasoningPreference
 from free_claude_code.core.anthropic import (
+    MessagesRequest,
     anthropic_request_snapshot,
     get_token_count,
 )
+from free_claude_code.core.anthropic.models import normalize_inline_system_messages
 from free_claude_code.core.anthropic.tokens import TokenCounter
 from free_claude_code.core.gemini.tokens import estimate_gemini_input_tokens
 from free_claude_code.core.openai_responses import (
@@ -44,6 +46,7 @@ from .routing import (
     RoutedMessagesRequest,
     RoutedNativeMessagesRequest,
     RoutedResponsesRequest,
+    supports_native_messages,
 )
 
 ResponsesTokenCounter = Callable[[OpenAIResponsesRequest], int]
@@ -88,21 +91,59 @@ class ProviderExecutor:
             provider = await self._provider_resolver(
                 target.provider_id, target.api_key_number
             )
-            return provider.stream_native_messages(
-                routed.request.with_model(target.provider_model),
+
+            if supports_native_messages(target.provider_id):
+                return provider.stream_native_messages(
+                    routed.request.with_model(target.provider_model),
+                    request_id=request_id,
+                    response_model=routed.resolved.original_model,
+                    request_headers=self._request_headers,
+                    reasoning_override=(
+                        None
+                        if candidate.reasoning_preference
+                        in {ReasoningPreference.INHERIT, ReasoningPreference.CLIENT}
+                        else resolve_fallback_reasoning(
+                            native_reasoning,
+                            candidate.reasoning_preference,
+                            client=native_reasoning,
+                        )
+                    ),
+                    continuation=continuation,
+                )
+
+            # Degrade gracefully from native Anthropic passthrough to translated
+            # fallback providers (OpenRouter, Bedrock, Vertex, OpenAI, Ollama, etc.).
+            raw_copy = normalize_inline_system_messages(dict(routed.request.body))
+            if isinstance(raw_copy, dict):
+                raw_copy.pop("betas", None)
+                raw_copy.pop("original_model", None)
+                raw_copy.pop("resolved_provider_model", None)
+            translated_req = MessagesRequest.model_validate(raw_copy)
+            client_reasoning = client_reasoning_policy(translated_req)
+            input_tokens = self._token_counter(
+                translated_req.messages,
+                translated_req.system,
+                translated_req.tools,
+            )
+            fallback_req = prepare_fallback_request(
+                translated_req,
+                model=target.provider_model,
+                preference=candidate.reasoning_preference,
+            )
+            return provider.stream_messages(
+                fallback_req,
+                input_tokens=input_tokens,
                 request_id=request_id,
                 response_model=routed.resolved.original_model,
-                request_headers=self._request_headers,
-                reasoning_override=(
-                    None
-                    if candidate.reasoning_preference
-                    in {ReasoningPreference.INHERIT, ReasoningPreference.CLIENT}
-                    else resolve_fallback_reasoning(
-                        native_reasoning,
-                        candidate.reasoning_preference,
-                        client=native_reasoning,
-                    )
+                reasoning=resolve_fallback_reasoning(
+                    native_reasoning,
+                    candidate.reasoning_preference,
+                    client=client_reasoning,
                 ),
+                model_info=self._model_info_lookup(
+                    target.provider_id, target.provider_model
+                ),
+                request_headers=self._request_headers,
                 continuation=continuation,
             )
 

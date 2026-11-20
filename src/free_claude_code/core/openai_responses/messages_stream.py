@@ -11,6 +11,7 @@ from free_claude_code.core.anthropic.native_stream import (
     CompletedMessagesBlock,
     NativeMessagesStreamState,
 )
+from free_claude_code.core.chat_completions.tool_calls import repair_tool_arguments
 from free_claude_code.core.failures import ExecutionFailure
 from free_claude_code.core.json_types import JsonObject, JsonValue
 
@@ -365,6 +366,8 @@ class AnthropicToResponsesStream:
                     raise NativeMessagesError(
                         "Native custom tool input must contain exactly one text input."
                     )
+            else:
+                arguments = repair_tool_arguments(arguments)
             state.arguments = arguments
         events = self._completer.complete_block(state)
         self._ledger.pop_active_block(index)

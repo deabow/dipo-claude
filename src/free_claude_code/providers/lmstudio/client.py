@@ -82,11 +82,13 @@ class LMStudioProvider(OpenAIChatProvider):
             history_cache=history_cache,
             validate_prepared_body=self._validate_context_budget,
         )
-        self._loaded_context_cache: tuple[float, int | None] | None = None
+        self._loaded_context_cache: tuple[float, dict[str, int]] | None = None
         self._loaded_context_lock = asyncio.Lock()
 
     async def _validate_context_budget(self, body: Mapping[str, Any]) -> None:
-        loaded_context = await self._loaded_context_length()
+        raw_model = body.get("model")
+        requested_model = raw_model.strip() if isinstance(raw_model, str) else None
+        loaded_context = await self._loaded_context_length(requested_model)
         if loaded_context is None:
             return
         # The estimate is cl100k-based and undercounts local tokenizers
@@ -102,15 +104,41 @@ class LMStudioProvider(OpenAIChatProvider):
                 f"context {loaded_context})."
             )
 
-    async def _loaded_context_length(self) -> int | None:
-        """Best-effort loaded context length from LM Studio's REST API, cached."""
+    @staticmethod
+    def _select_loaded_context(
+        loaded_by_id: Mapping[str, int],
+        requested_model: str | None,
+    ) -> int | None:
+        if not loaded_by_id:
+            return None
+        if requested_model:
+            exact = loaded_by_id.get(requested_model)
+            if exact is not None:
+                return exact
+            lowered = requested_model.lower()
+            for model_id, ctx in loaded_by_id.items():
+                if model_id.lower() == lowered:
+                    return ctx
+            for model_id, ctx in loaded_by_id.items():
+                if model_id.lower().endswith(f"/{lowered}") or lowered.endswith(
+                    f"/{model_id.lower()}"
+                ):
+                    return ctx
+        if len(loaded_by_id) == 1:
+            return next(iter(loaded_by_id.values()))
+        return None
+
+    async def _loaded_context_length(
+        self, requested_model: str | None = None
+    ) -> int | None:
+        """Best-effort loaded context length for the requested model, cached."""
         async with self._loaded_context_lock:
             if self._loaded_context_cache is not None:
-                cached_at, cached_value = self._loaded_context_cache
+                cached_at, cached_map = self._loaded_context_cache
                 if time.monotonic() - cached_at < self._CONTEXT_CACHE_TTL_S:
-                    return cached_value
+                    return self._select_loaded_context(cached_map, requested_model)
 
-            value: int | None = None
+            loaded_by_id: dict[str, int] = {}
             try:
                 root = self._base_url
                 root = root[: -len("/v1")] if root.endswith("/v1") else root
@@ -128,18 +156,24 @@ class LMStudioProvider(OpenAIChatProvider):
                         },
                     },
                 )
-                loaded = [
-                    model.get("loaded_context_length")
-                    for model in response.json().get("data", [])
-                    if model.get("state") == "loaded"
-                    and isinstance(model.get("loaded_context_length"), int)
-                ]
-                # ponytail: single-model setups in practice; with several loaded
-                # models the most generous ceiling still makes a valid backstop.
-                value = max(loaded) if loaded else None
+                for model in response.json().get("data", []):
+                    if not isinstance(model, Mapping):
+                        continue
+                    if model.get("state") != "loaded":
+                        continue
+                    ctx = model.get("loaded_context_length")
+                    model_id = model.get("id")
+                    if (
+                        isinstance(model_id, str)
+                        and model_id
+                        and isinstance(ctx, int)
+                        and not isinstance(ctx, bool)
+                        and ctx > 0
+                    ):
+                        loaded_by_id[model_id] = ctx
             except Exception as error:  # unavailable metadata permits generation
                 logger.debug(
                     "LMSTUDIO context validation unavailable: {}", type(error).__name__
                 )
-            self._loaded_context_cache = (time.monotonic(), value)
-            return value
+            self._loaded_context_cache = (time.monotonic(), loaded_by_id)
+            return self._select_loaded_context(loaded_by_id, requested_model)

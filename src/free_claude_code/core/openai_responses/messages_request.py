@@ -22,6 +22,7 @@ from free_claude_code.core.history_replay import (
     tool_history_context,
 )
 from free_claude_code.core.json_types import JsonObject, JsonValue
+from free_claude_code.core.chat_completions.tool_calls import repair_tool_arguments
 from free_claude_code.core.openai_tool_names import OpenAIToolNameCodec
 
 from .errors import ResponsesConversionError
@@ -110,8 +111,9 @@ def _arguments(value: JsonValue) -> JsonObject:
         return dict(value)
     if not isinstance(value, str):
         raise ResponsesConversionError("Function arguments must be a JSON object.")
+    repaired = repair_tool_arguments(value)
     try:
-        parsed = cast(JsonValue, json.loads(value))
+        parsed = cast(JsonValue, json.loads(repaired))
     except (ValueError, RecursionError) as exc:
         raise ResponsesConversionError(
             "Function arguments must be valid JSON."

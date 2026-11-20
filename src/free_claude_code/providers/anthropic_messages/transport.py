@@ -245,6 +245,7 @@ class AnthropicMessagesTransport:
         request_id: str | None = None,
         response_model: str | None = None,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        request_headers: Mapping[str, str] | None = None,
         model_info: ProviderModelInfo | None = None,
         preserve_native_controls: bool = False,
         continuation: ContinuationSeed | None = None,
@@ -283,6 +284,7 @@ class AnthropicMessagesTransport:
             presenter_factory=lambda origin: NativeMessagesRelay(
                 public_model=response_model or request.model
             ),
+            request_headers=request_headers,
             continuation=continuation,
         )
 
@@ -318,6 +320,7 @@ class AnthropicMessagesTransport:
         request_id: str | None = None,
         response_model: str | None = None,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        request_headers: Mapping[str, str] | None = None,
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
@@ -338,6 +341,7 @@ class AnthropicMessagesTransport:
             endpoint_context=endpoint_context,
             request_id=request_id,
             response_model=response_model or request.model,
+            request_headers=request_headers,
             continuation=continuation,
             presenter_factory=lambda origin: GeminiMessagesStream(
                 response_id=response_id,
@@ -359,6 +363,7 @@ class AnthropicMessagesTransport:
         request_id: str | None = None,
         response_model: str | None = None,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        request_headers: Mapping[str, str] | None = None,
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
@@ -376,6 +381,7 @@ class AnthropicMessagesTransport:
             endpoint_context=endpoint_context,
             request_id=request_id,
             response_model=response_model or request.model,
+            request_headers=request_headers,
             continuation=continuation,
             presenter_factory=lambda origin: ChatMessagesStream(
                 model=response_model or request.model,
@@ -394,6 +400,7 @@ class AnthropicMessagesTransport:
         request_id: str | None = None,
         response_model: str | None = None,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        request_headers: Mapping[str, str] | None = None,
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
@@ -411,6 +418,7 @@ class AnthropicMessagesTransport:
                 public_model=response_model or request.model,
                 tool_identities=prepared.tool_identities,
             ),
+            request_headers=request_headers,
             continuation=continuation,
         )
 
@@ -424,6 +432,7 @@ class AnthropicMessagesTransport:
         response_model: str,
         presenter_factory: Callable[[ReplayOrigin], _Presenter],
         reasoning_correction: ReasoningCorrection | None = None,
+        request_headers: Mapping[str, str] | None = None,
         continuation: ContinuationSeed | None = None,
         forwarding: _Forwarding | None = None,
     ) -> AsyncIterator[StreamOutput]:
@@ -438,6 +447,7 @@ class AnthropicMessagesTransport:
             execution=execution,
             response_model=response_model,
             presenter_factory=presenter_factory,
+            request_headers=request_headers,
             continuation=continuation,
             forwarding=forwarding,
         )
@@ -465,6 +475,7 @@ class AnthropicMessagesTransport:
         response_model: str,
         presenter_factory: Callable[[ReplayOrigin], _Presenter],
         reasoning_correction: ReasoningCorrection | None = None,
+        request_headers: Mapping[str, str] | None = None,
         continuation: ContinuationSeed | None = None,
         forwarding: _Forwarding | None = None,
     ) -> AsyncIterator[StreamOutput]:
@@ -490,6 +501,7 @@ class AnthropicMessagesTransport:
                     endpoint=endpoint,
                     presenter_factory=presenter_factory,
                     betas=betas,
+                    protocol_headers=request_headers,
                     forwarding=forwarding,
                 ),
                 reporting=FailureReporting(
@@ -515,6 +527,7 @@ class _MessagesAttempt(TransportAttempt):
         endpoint: RequestEndpoint,
         presenter_factory: Callable[[ReplayOrigin], _Presenter],
         betas: tuple[str, ...],
+        protocol_headers: Mapping[str, str] | None = None,
         forwarding: _Forwarding | None,
     ) -> None:
         super().__init__(context)
@@ -522,6 +535,7 @@ class _MessagesAttempt(TransportAttempt):
         self._endpoint = endpoint
         self._presenter_factory = presenter_factory
         self._betas = betas
+        self._protocol_headers = protocol_headers
         self._forwarding = forwarding
         self._presenter: _Presenter | None = None
         self._request: httpx.Request | None = None
@@ -556,6 +570,21 @@ class _MessagesAttempt(TransportAttempt):
         headers.update(endpoint.headers)
         if forwarding is not None:
             headers.update(forwarding.headers)
+        elif self._protocol_headers:
+            for key, value in self._protocol_headers.items():
+                lowered = key.lower()
+                if lowered == "anthropic-version":
+                    headers["anthropic-version"] = value
+                elif lowered == "anthropic-beta":
+                    existing_beta = headers.pop("anthropic-beta", "")
+                    merged_betas = dict.fromkeys(
+                        [
+                            *(b.strip() for b in existing_beta.split(",") if b.strip()),
+                            *(b.strip() for b in value.split(",") if b.strip()),
+                        ]
+                    )
+                    if merged_betas:
+                        headers["anthropic-beta"] = ",".join(merged_betas)
         if endpoint.api_key and not any(
             key.lower() in {"authorization", "x-api-key"} for key in headers
         ):

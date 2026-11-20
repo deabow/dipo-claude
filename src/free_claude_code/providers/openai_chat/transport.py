@@ -31,7 +31,10 @@ from free_claude_code.core.chat_completions.tool_calls import (
     ChatToolCallBuffer,
     CompletedChatBatch,
     CompletedChatCall,
+    ExtractedTextToolCall,
+    TextToolCallExtractor,
     finalize_chat_call,
+    repair_tool_arguments,
 )
 from free_claude_code.core.diagnostics import (
     exception_cause_types,
@@ -55,12 +58,14 @@ from free_claude_code.core.openai_tool_names import (
 )
 from free_claude_code.core.reasoning import (
     DEFAULT_REASONING_POLICY,
+    ReasoningCapability,
     ReasoningControl,
     ReasoningPolicy,
 )
 from free_claude_code.core.stream_output import StreamOutput, completed_output
 from free_claude_code.core.stream_recovery import ContinuationSeed
 from free_claude_code.core.trace import provider_chat_body_snapshot, trace_event
+from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 from free_claude_code.providers.admission import (
     ProviderAdmissionController,
     ProviderExecution,
@@ -117,6 +122,7 @@ from .media_support import TextOnlyModels
 from .native_output import NativeChatStreamOutput
 from .output_cap import OutputCapMemory
 from .profiles import OpenAIChatProfile
+from .reasoning import NO_REASONING
 from .reasoning_details import StructuredReasoningStream
 from .request_policy import (
     apply_openai_chat_body_policy,
@@ -149,6 +155,79 @@ def _iter_visible_text_events(
 ) -> Iterator[str]:
     yield from output.ensure_text_block()
     yield output.emit_text_delta(text)
+
+
+def _should_extract_think_tags(
+    profile: OpenAIChatProfile,
+    reasoning: ReasoningPolicy,
+    model_info: ProviderModelInfo | None,
+) -> bool:
+    """Enable think-tag extraction only on reasoning-capable / reasoning-enabled models."""
+    if reasoning.control is ReasoningControl.OFF:
+        return False
+    if model_info is not None:
+        if (
+            model_info.supports_thinking is False
+            or model_info.reasoning_capability is ReasoningCapability.NONE
+        ):
+            return False
+        if (
+            model_info.supports_thinking is True
+            or model_info.reasoning_capability
+            in {ReasoningCapability.OPTIONAL, ReasoningCapability.REQUIRED}
+        ):
+            return True
+    if profile.reasoning is NO_REASONING and reasoning.control is not ReasoningControl.ON:
+        return False
+    return True
+
+
+def _tool_schemas_from_chat_tools(
+    tools: Any,
+) -> dict[str, Mapping[str, Any]]:
+    schemas: dict[str, Mapping[str, Any]] = {}
+    if not isinstance(tools, list | tuple):
+        return schemas
+    for tool in tools:
+        fn = tool.get("function") if isinstance(tool, Mapping) else getattr(tool, "function", None)
+        if not isinstance(fn, Mapping):
+            continue
+        name = fn.get("name")
+        params = fn.get("parameters")
+        if isinstance(name, str) and name and isinstance(params, Mapping):
+            schemas[name] = params
+    return schemas
+
+
+def _tool_schemas_from_gemini_tools(
+    request: GeminiRequest,
+) -> dict[str, Mapping[str, Any]]:
+    schemas: dict[str, Mapping[str, Any]] = {}
+    for tool in request.tools or ():
+        for decl in getattr(tool, "function_declarations", ()) or ():
+            name = getattr(decl, "name", None)
+            params = getattr(decl, "parameters", None) or getattr(
+                decl, "parameters_json_schema", None
+            )
+            if isinstance(name, str) and name and isinstance(params, Mapping):
+                schemas[name] = params
+    return schemas
+
+
+def _tool_schemas_from_responses_tools(
+    tools: Any,
+) -> dict[str, Mapping[str, Any]]:
+    schemas: dict[str, Mapping[str, Any]] = {}
+    if not isinstance(tools, list | tuple):
+        return schemas
+    for tool in tools:
+        if not isinstance(tool, Mapping):
+            continue
+        name = tool.get("name")
+        params = tool.get("parameters")
+        if isinstance(name, str) and name and isinstance(params, Mapping):
+            schemas[name] = params
+    return schemas
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +322,8 @@ class _ChatStreamPresenter:
         record_extra_content: Callable[[str, dict[str, Any]], None],
         extra_reasoning_events: _ExtraReasoningEvents,
         tool_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+        think_tags_enabled: bool = True,
+        extract_text_tools: bool = False,
     ) -> None:
         self._output = output
         self._profile = profile
@@ -254,7 +335,13 @@ class _ChatStreamPresenter:
         self._reserved_tool_ids = set(reserved_tool_ids)
         self._record_extra_content = record_extra_content
         self._extra_reasoning_events = extra_reasoning_events
-        self._think_parser = ThinkTagParser()
+        self._think_parser = ThinkTagParser(enabled=think_tags_enabled)
+        self._text_tool_extractor = TextToolCallExtractor(
+            allowed_names=set(tool_schemas) if tool_schemas is not None else None,
+            tool_schemas=tool_schemas,
+            enabled=extract_text_tools and bool(tool_schemas),
+        )
+        self._emitted_tool_count = 0
         self._structured_reasoning = StructuredReasoningStream(
             structured_details=profile.structured_reasoning_details
         )
@@ -342,10 +429,12 @@ class _ChatStreamPresenter:
                 extra = call.body.get("extra_content")
                 if extra:
                     self._record_extra_content(call.body["id"], extra)
+                tool_index = max(call.index, self._emitted_tool_count)
+                self._emitted_tool_count = tool_index + 1
                 frames = [
                     *self._output.close_content_blocks(),
                     *self._output.emit_complete_tool(
-                        call.index,
+                        tool_index,
                         CompletedToolCall(
                             call.body["id"],
                             function["name"],
@@ -356,12 +445,52 @@ class _ChatStreamPresenter:
                 ]
                 yield completed_output(frames)
             else:
-                frames = tuple(self._feed_frame(item))
-                if frames:
-                    yield StreamOutput(frames)
+                text_frames: list[str] = []
+                for segment_kind, payload in self._feed_frame_segments(item):
+                    if segment_kind == "tool":
+                        if text_frames:
+                            yield StreamOutput(tuple(text_frames))
+                            text_frames.clear()
+                        yield completed_output(payload)
+                    else:
+                        text_frames.extend(payload)
+                if text_frames:
+                    yield StreamOutput(tuple(text_frames))
 
-    def _feed_frame(self, chunk: dict[str, Any]) -> Iterator[str]:
+    def _emit_extracted_tool_frames(self, call: ExtractedTextToolCall) -> list[str]:
+        decoded_name = self._tool_names.decode(call.name)
+        schema = (
+            self._tool_schemas.get(decoded_name)
+            if self._tool_schemas is not None
+            else None
+        )
+        arguments = repair_tool_arguments(call.arguments, input_schema=schema)
+        tool_id = f"tool_{uuid.uuid4()}"
+        while tool_id in self._reserved_tool_ids:
+            tool_id = f"tool_{uuid.uuid4()}"
+        self._reserved_tool_ids.add(tool_id)
+        tool_index = self._emitted_tool_count
+        self._emitted_tool_count += 1
+        return [
+            *self._output.close_content_blocks(),
+            *self._output.emit_complete_tool(
+                tool_index,
+                CompletedToolCall(tool_id, decoded_name, arguments),
+            ),
+        ]
 
+    def _emit_text_and_tools_segments(
+        self, segments: list[tuple[str, str | ExtractedTextToolCall]]
+    ) -> Iterator[tuple[str, tuple[str, ...]]]:
+        for kind, value in segments:
+            if kind == "text" and isinstance(value, str) and value:
+                yield ("frames", tuple(_iter_visible_text_events(self._output, value)))
+            elif kind == "tool" and isinstance(value, ExtractedTextToolCall):
+                yield ("tool", tuple(self._emit_extracted_tool_frames(value)))
+
+    def _feed_frame_segments(
+        self, chunk: dict[str, Any]
+    ) -> Iterator[tuple[str, tuple[str, ...]]]:
         chunk_usage = chunk.get("usage")
         if chunk_usage is not None:
             self._usage_info = chunk_usage
@@ -387,32 +516,47 @@ class _ChatStreamPresenter:
             )
 
         field, reasoning = self._profile.native_reasoning_delta(delta)
-        yield from self._structured_reasoning.events(
-            delta,
-            self._output,
-            native_reasoning=reasoning if self._output_reasoning else None,
-            native_field=field,
-            output_reasoning=self._output_reasoning,
+        reasoning_frames = tuple(
+            self._structured_reasoning.events(
+                delta,
+                self._output,
+                native_reasoning=reasoning if self._output_reasoning else None,
+                native_field=field,
+                output_reasoning=self._output_reasoning,
+            )
         )
+        if reasoning_frames:
+            yield ("frames", reasoning_frames)
 
-        yield from self._extra_reasoning_events(delta, self._output)
+        extra_frames = tuple(self._extra_reasoning_events(delta, self._output))
+        if extra_frames:
+            yield ("frames", extra_frames)
 
         if isinstance(self._output, AnthropicChatStreamOutput) and delta.refusal:
             self._refused = True
-            yield from _iter_visible_text_events(self._output, delta.refusal)
+            yield ("frames", tuple(_iter_visible_text_events(self._output, delta.refusal)))
         if delta.content:
             for part in self._think_parser.feed(delta.content):
                 if part.type == ContentType.THINKING:
                     if not self._output_reasoning:
                         continue
-                    yield from self._output.ensure_reasoning_block(
-                        source=ORDINARY_REASONING_SOURCE
-                    )
-                    yield self._output.emit_reasoning_delta(
-                        part.content, source=ORDINARY_REASONING_SOURCE
+                    yield (
+                        "frames",
+                        tuple(
+                            self._output.ensure_reasoning_block(
+                                source=ORDINARY_REASONING_SOURCE
+                            )
+                        )
+                        + (
+                            self._output.emit_reasoning_delta(
+                                part.content, source=ORDINARY_REASONING_SOURCE
+                            ),
+                        ),
                     )
                 else:
-                    yield from _iter_visible_text_events(self._output, part.content)
+                    yield from self._emit_text_and_tools_segments(
+                        self._text_tool_extractor.feed(part.content)
+                    )
 
     def finish_upstream(self) -> Iterator[str]:
         if self._upstream_finished:
@@ -434,7 +578,14 @@ class _ChatStreamPresenter:
                         remaining.content, source=ORDINARY_REASONING_SOURCE
                     )
             else:
-                yield from _iter_visible_text_events(self._output, remaining.content)
+                for _kind, frames in self._emit_text_and_tools_segments(
+                    self._text_tool_extractor.feed(remaining.content)
+                ):
+                    yield from frames
+        for _kind, frames in self._emit_text_and_tools_segments(
+            self._text_tool_extractor.flush()
+        ):
+            yield from frames
 
         yield from self._output.flush_reasoning_replay()
         self._upstream_finished = True
@@ -531,9 +682,71 @@ class _NativeChatStreamPresenter(_ChatStreamPresenter):
     def _present(self, items) -> Iterator[StreamOutput]:
         for item in items:
             if isinstance(item, CompletedChatBatch):
-                yield completed_output(self._relay.feed(frame) for frame in item.frames)
+                frames = self._repair_native_batch_tool_args(item.frames)
+                yield completed_output(self._relay.feed(frame) for frame in frames)
             else:
                 yield StreamOutput((self._relay.feed(item),))
+
+    def _repair_native_batch_tool_args(
+        self, frames: tuple[dict[str, Any], ...]
+    ) -> tuple[dict[str, Any], ...]:
+        """Repair malformed or empty tool argument strings on native Chat completions."""
+        accumulated: dict[tuple[int, int], list[str]] = {}
+        names: dict[tuple[int, int], str] = {}
+        first_fn_ref: dict[tuple[int, int], tuple[int, int, int]] = {}
+        for f_idx, frame in enumerate(frames):
+            for c_idx, choice in enumerate(frame.get("choices") or ()):
+                choice_num = int(choice.get("index", 0))
+                delta = choice.get("delta") or {}
+                for tc_pos, tc in enumerate(delta.get("tool_calls") or ()):
+                    tc_num = tc.get("index", 0)
+                    fn = tc.get("function")
+                    if not isinstance(fn, Mapping):
+                        continue
+                    key = (choice_num, tc_num)
+                    if isinstance(fn.get("name"), str) and fn["name"]:
+                        names[key] = fn["name"]
+                    if key not in first_fn_ref:
+                        first_fn_ref[key] = (f_idx, c_idx, tc_pos)
+                    args = fn.get("arguments")
+                    if isinstance(args, str):
+                        accumulated.setdefault(key, []).append(args)
+        needs_fix: dict[tuple[int, int], str] = {}
+        for key, parts in accumulated.items():
+            raw = "".join(parts)
+            name = names.get(key)
+            schema = (
+                self._tool_schemas.get(name)
+                if self._tool_schemas is not None and name is not None
+                else None
+            )
+            repaired = repair_tool_arguments(raw, input_schema=schema)
+            if repaired != raw:
+                needs_fix[key] = repaired
+        if not needs_fix:
+            return frames
+        import copy
+
+        patched = [copy.deepcopy(frame) for frame in frames]
+        for key, repaired in needs_fix.items():
+            first_f, first_c, first_tc = first_fn_ref[key]
+            for f_idx, frame in enumerate(patched):
+                for c_idx, choice in enumerate(frame.get("choices") or ()):
+                    if int(choice.get("index", 0)) != key[0]:
+                        continue
+                    for tc_pos, tc in enumerate(
+                        (choice.get("delta") or {}).get("tool_calls") or ()
+                    ):
+                        if tc.get("index", 0) != key[1]:
+                            continue
+                        fn = tc.get("function")
+                        if not isinstance(fn, dict):
+                            continue
+                        if (f_idx, c_idx, tc_pos) == (first_f, first_c, first_tc):
+                            fn["arguments"] = repaired
+                        elif "arguments" in fn:
+                            fn["arguments"] = ""
+        return tuple(patched)
 
     def finish_upstream(self) -> Iterator[str]:
         if not self._relay.normal_stop_seen:
@@ -566,6 +779,7 @@ class OpenAIChatTransport:
         client: AsyncOpenAI,
         admission: ProviderAdmissionController,
         history_cache: HistoryModeCache | None = None,
+        adaptation_cache: ProviderAdaptationCache | None = None,
         behavior: OpenAIChatBehavior,
         read_timeout_s: float,
         log_raw_sse_events: bool,
@@ -588,8 +802,19 @@ class OpenAIChatTransport:
         self._endpoint_transport = endpoint_transport
         self._api_key_provider = api_key_provider
         self._validate_prepared_body = validate_prepared_body
-        self._output_caps = OutputCapMemory()
-        self._text_only = TextOnlyModels()
+        resolved_adaptation = adaptation_cache or getattr(
+            self._history_cache, "adaptation_cache", None
+        )
+        self._output_caps = (
+            resolved_adaptation.output_caps(self._provider_name, OutputCapMemory)
+            if resolved_adaptation is not None
+            else OutputCapMemory()
+        )
+        self._text_only = (
+            resolved_adaptation.text_only(self._provider_name, TextOnlyModels)
+            if resolved_adaptation is not None
+            else TextOnlyModels()
+        )
         self._correction_steps = _correction_steps(
             behavior, self._output_caps, self._text_only
         )
@@ -713,6 +938,7 @@ class OpenAIChatTransport:
         endpoint: RequestEndpoint | None = None,
         request_client: OpenAIRequestClient | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        request_headers: Mapping[str, str] | None = None,
         on_origin: Callable[[ReplayOrigin], None] | None = None,
         call_replay: tuple[CallReplay, ...] = (),
         native_chat: bool = False,
@@ -728,12 +954,6 @@ class OpenAIChatTransport:
                 body.get("model"),
                 replaced,
             )
-        create_body = cast(
-            dict[str, Any],
-            resolve_history_overrides(
-                body if native_chat else self._behavior.prepare_create_body(body)
-            ),
-        )
         client = self._client
         if endpoint is not None:
             assert request_client is not None
@@ -742,6 +962,19 @@ class OpenAIChatTransport:
             # A borrowed view pins the same credential for provenance and
             # inference, without owning or closing the provider's HTTP pool.
             client = self._client.with_options(api_key=await self._api_key_provider())
+        prepared_body = (
+            body
+            if native_chat
+            else await self._behavior.prepare_create_body_async(
+                body,
+                client=client,
+                request_headers=request_headers,
+            )
+        )
+        create_body = cast(
+            dict[str, Any],
+            resolve_history_overrides(prepared_body),
+        )
         if extra_headers or endpoint is not None:
             create_body = create_body.copy()
             create_body["extra_headers"] = {
@@ -887,8 +1120,11 @@ class OpenAIChatTransport:
             reasoning=reasoning,
             endpoint_context=endpoint_context,
             extra_headers=extra_headers,
+            request_headers=request_headers,
             continuation=continuation,
             native_chat=True,
+            model_info=model_info,
+            tool_schemas=_tool_schemas_from_chat_tools(body.get("tools")),
         ).run()
 
     def stream_messages(
@@ -953,8 +1189,10 @@ class OpenAIChatTransport:
             reasoning=reasoning,
             endpoint_context=endpoint_context,
             extra_headers=extra_headers or {},
+            request_headers=request_headers,
             reasoning_correction=correction,
             continuation=continuation,
+            model_info=model_info,
             tool_schemas=tool_schemas,
         )
         return runner.run()
@@ -1014,8 +1252,11 @@ class OpenAIChatTransport:
             reasoning=reasoning,
             endpoint_context=endpoint_context,
             extra_headers=extra_headers,
+            request_headers=request_headers,
             continuation=continuation,
             call_replay=prepared.call_replay,
+            model_info=model_info,
+            tool_schemas=_tool_schemas_from_gemini_tools(request),
         )
         return runner.run()
 
@@ -1027,6 +1268,7 @@ class OpenAIChatTransport:
         request_id: str | None = None,
         response_model: str | None = None,
         reasoning: ReasoningPolicy = DEFAULT_REASONING_POLICY,
+        model_info: ProviderModelInfo | None = None,
         endpoint_context: EndpointContext | None = None,
         extra_headers: Mapping[str, str] | None = None,
         request_headers: Mapping[str, str] | None = None,
@@ -1055,7 +1297,10 @@ class OpenAIChatTransport:
             reasoning=reasoning,
             endpoint_context=endpoint_context,
             extra_headers=extra_headers or {},
+            request_headers=request_headers,
             continuation=continuation,
+            model_info=model_info,
+            tool_schemas=_tool_schemas_from_responses_tools(request.tools),
         )
         return runner.run()
 
@@ -1077,14 +1322,17 @@ class _OpenAIChatStreamRunner:
         reasoning: ReasoningPolicy,
         endpoint_context: EndpointContext | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        request_headers: Mapping[str, str] | None = None,
         reasoning_correction: ReasoningCorrection | None = None,
         continuation: ContinuationSeed | None = None,
         call_replay: tuple[CallReplay, ...] = (),
         native_chat: bool = False,
+        model_info: ProviderModelInfo | None = None,
         tool_schemas: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         self._transport = transport
         self._native_chat = native_chat
+        self._model_info = model_info
         self._body = body
         self._continuation = continuation
         self._call_replay = call_replay
@@ -1099,6 +1347,7 @@ class _OpenAIChatStreamRunner:
         self._reasoning = reasoning
         self._reasoning_correction = reasoning_correction
         self._extra_headers = dict(extra_headers or {})
+        self._request_headers = request_headers
         self._request_client = OpenAIRequestClient(transport._endpoint_transport)
         self._endpoint = (
             RequestEndpoint(endpoint_context) if endpoint_context is not None else None
@@ -1216,6 +1465,12 @@ class _OpenAIChatStreamRunner:
             record_extra_content=record_extra_content,
             extra_reasoning_events=extra_reasoning_events,
             tool_schemas=self._tool_schemas,
+            think_tags_enabled=_should_extract_think_tags(
+                self._transport._profile,
+                self._reasoning,
+                self._model_info,
+            ),
+            extract_text_tools=not self._native_chat,
         )
 
 
@@ -1248,6 +1503,7 @@ class _ChatAttempt(TransportAttempt):
             endpoint=runner._endpoint,
             request_client=runner._request_client,
             extra_headers=runner._extra_headers,
+            request_headers=runner._request_headers,
             on_origin=partial(setattr, self._presenter.output, "replay_origin"),
             call_replay=runner._call_replay,
             native_chat=runner._native_chat,

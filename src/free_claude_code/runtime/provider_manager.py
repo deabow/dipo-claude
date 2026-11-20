@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -24,6 +25,7 @@ from free_claude_code.core.async_tasks import run_sync_owned
 from free_claude_code.core.json_types import JsonObject
 from free_claude_code.core.token_estimation import initialize_token_estimation
 from free_claude_code.core.trace import trace_event
+from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 from free_claude_code.providers.admission_policy import ProviderAdmissionLimits
 from free_claude_code.providers.admission_registry import ProviderAdmissionRegistry
 from free_claude_code.providers.base import BaseProvider
@@ -175,6 +177,8 @@ class ProviderRuntimeManager:
     ) -> None:
         self._runtime_factory = runtime_factory
         self._history_cache = HistoryModeCache()
+        self._adaptation_cache = ProviderAdaptationCache()
+        self._history_cache.adaptation_cache = self._adaptation_cache
         self._admission_registry = ProviderAdmissionRegistry(
             ProviderAdmissionLimits.from_settings(settings)
         )
@@ -196,9 +200,7 @@ class ProviderRuntimeManager:
         self._current = _ProviderGeneration(
             generation_id=1,
             settings=settings,
-            runtime=runtime_factory(
-                settings, self._admission_registry, self._history_cache
-            ),
+            runtime=self._construct_runtime(settings),
             cache=ProviderModelCache(
                 model_cache_provider_ids_for_settings(
                     settings, connected_provider_ids()
@@ -214,6 +216,22 @@ class ProviderRuntimeManager:
     def set_catalog_changed_callback(self, callback: Callable[[], None] | None) -> None:
         """Register a nonblocking notification for application-owned consumers."""
         self._catalog_changed = callback
+
+    def _construct_runtime(self, settings: Settings) -> ProviderRuntime:
+        try:
+            params = inspect.signature(self._runtime_factory).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "adaptation_cache" in params:
+            return self._runtime_factory(
+                settings,
+                self._admission_registry,
+                self._history_cache,
+                adaptation_cache=self._adaptation_cache,
+            )
+        return self._runtime_factory(
+            settings, self._admission_registry, self._history_cache
+        )
 
     def _ensure_open(self) -> None:
         if self._closing or self._closed:
@@ -640,9 +658,7 @@ class ProviderRuntimeManager:
             candidate_id = self._next_generation_id
             candidate_runtime: ProviderRuntime | None = None
             try:
-                candidate_runtime = self._runtime_factory(
-                    settings, self._admission_registry, self._history_cache
-                )
+                candidate_runtime = self._construct_runtime(settings)
                 await commit()
             except BaseException as exc:
                 trace_event(

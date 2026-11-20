@@ -1913,10 +1913,11 @@ def test_compact_tool_descriptions_trims_verbose_examples_and_preserves_schemas(
 
     compact_body = build_base_request_body(req, compact_tool_descriptions=True)
     compacted_desc = compact_body["tools"][0]["function"]["description"]
-    assert (
-        compacted_desc
-        == "Executes a given bash command in a persistent shell session with optional timeout."
+    assert compacted_desc.startswith(
+        "Executes a given bash command in a persistent shell session with optional timeout."
     )
+    assert "IMPORTANT: This tool is for terminal operations" in compacted_desc
+    assert "DO NOT use it for file operations." in compacted_desc
     assert "<example>" not in compacted_desc
     assert compact_body["tools"][0]["function"]["parameters"] == schema
 

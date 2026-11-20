@@ -46,6 +46,7 @@ from free_claude_code.core.anthropic import (
     anthropic_status_for_error_type,
     get_token_count,
 )
+from free_claude_code.core.anthropic.models import normalize_inline_system_messages
 from free_claude_code.core.diagnostics import safe_exception_message
 from free_claude_code.core.failures import ExecutionFailure, find_execution_failure
 from free_claude_code.core.reasoning import ReasoningControl, ReasoningPolicy
@@ -111,6 +112,43 @@ class MessagesHandler:
     async def create_native(
         self, routed: RoutedNativeMessagesRequest, *, request_id: str
     ) -> object:
+        parsed_request: MessagesRequest | None = None
+        try:
+            normalized_body = normalize_inline_system_messages(dict(routed.request.body))
+            if isinstance(normalized_body, dict):
+                normalized_body.pop("betas", None)
+                normalized_body.pop("original_model", None)
+                normalized_body.pop("resolved_provider_model", None)
+            parsed_request = MessagesRequest.model_validate(normalized_body)
+        except Exception:
+            parsed_request = None
+
+        if parsed_request is not None:
+            cmd_result = execute_memory_command(
+                parsed_request,
+                store=self._memory_store,
+                session_cache=self._session_memory_cache,
+                request_headers=self._request_headers,
+            )
+            if cmd_result is not None:
+                body = stream_synthetic_memory_response(
+                    cmd_result.response_text,
+                    model=routed.request.model,
+                    input_tokens=1,
+                )
+                return await self._to_public_response(
+                    body,
+                    stream=routed.request.stream,
+                    request_id=request_id,
+                    hide_reasoning=False,
+                )
+            schedule_turn_memory_distillation(
+                parsed_request,
+                store=self._memory_store,
+                request_headers=self._request_headers,
+                llm_completer=self._build_memory_distillation_completer(),
+            )
+
         body = self._provider_executor.stream_native_messages(
             routed, request_id=request_id
         )
@@ -123,8 +161,30 @@ class MessagesHandler:
                 request_id=request_id,
             )
         try:
-            chunks = await collect_response(body, protocol="messages", native_json=True)
-            return Response(content="".join(chunks), media_type="application/json")
+            chunks = await collect_response(body, protocol="messages", native_json="auto")
+            joined = "".join(chunks)
+            if joined.lstrip().startswith("{"):
+                return Response(content=joined, media_type="application/json")
+
+            async def _sse_chunks() -> AsyncIterator[str]:
+                for chunk in chunks:
+                    yield chunk
+
+            message, error, _complete = await aggregate_anthropic_sse_to_message(
+                _sse_chunks()
+            )
+            if error is not None:
+                error_type, message_text = _stream_error_fields(error)
+                status_code = anthropic_status_for_error_type(error_type)
+                return terminal_execution_error_response(
+                    status_code=status_code,
+                    content=anthropic_error_payload(
+                        error_type=error_type,
+                        message=message_text,
+                        request_id=request_id,
+                    ),
+                )
+            return JSONResponse(content=message)
         except (Exception, BaseExceptionGroup) as error:
             return self._pre_start_error_response(error, request_id=request_id)
         finally:

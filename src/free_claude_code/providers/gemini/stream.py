@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import Any
 from uuid import uuid4
 
+from free_claude_code.core.chat_completions.tool_calls import repair_tool_arguments
 from free_claude_code.core.failures import ExecutionFailure, FailureKind
 from free_claude_code.core.gemini.models import Part
 from free_claude_code.core.gemini.response import conversion_failure, gemini_frame
@@ -168,12 +169,13 @@ class GeminiStream:
                         raise conversion_failure(
                             f"Gemini called undeclared function {call.name}"
                         )
-                    arguments = json.dumps(
-                        call.args,
+                    raw_args_json = json.dumps(
+                        call.args if call.args is not None else {},
                         ensure_ascii=False,
                         separators=(",", ":"),
                         allow_nan=False,
                     )
+                    arguments = repair_tool_arguments(raw_args_json)
                     events.extend(self._output.close_content_blocks())
                     events.extend(
                         self._output.emit_complete_tool(

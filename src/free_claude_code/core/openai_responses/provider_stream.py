@@ -5,6 +5,7 @@ from typing import Any, cast
 
 from free_claude_code.core.anthropic.streaming import AnthropicStreamLedger
 from free_claude_code.core.anthropic.usage import anthropic_input_usage_fields
+from free_claude_code.core.chat_completions.tool_calls import repair_tool_arguments
 from free_claude_code.core.history_replay import (
     ReplayOrigin,
     ReplayRecord,
@@ -285,9 +286,15 @@ class ResponsesProviderStream:
             events = [] if state.started else self._close_text()
             events.extend(self._ensure_tool_started(state))
             arguments = item.get("arguments")
-            if not state.received_delta and isinstance(arguments, str) and arguments:
-                events.append(self.ledger.emit_tool_delta(state.tool_index, arguments))
-                self.generated_output = True
+            if not state.received_delta:
+                repaired = repair_tool_arguments(
+                    arguments if isinstance(arguments, str) else ""
+                )
+                if repaired:
+                    events.append(
+                        self.ledger.emit_tool_delta(state.tool_index, repaired)
+                    )
+                    self.generated_output = True
             if not state.stopped:
                 events.append(self.ledger.stop_tool_block(state.tool_index))
                 state.stopped = True

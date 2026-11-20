@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..chat_completions.tool_calls import repair_tool_arguments
 from ..failures import ExecutionFailure, FailureKind
 from ..stream_recovery import SourceRecoverySnapshot, StreamFailureContext
 from ..tool_call_buffer import OrderedToolCallBuffer
@@ -79,6 +80,7 @@ class MessagesToolCallBuffer:
                         identity = validate_tool_identity(block, self._call_ids)
                         self._buffer.budget.add(len(identity.encode("utf-8")), 0)
                         self._call_ids.add(identity)
+                        self._repair_pending_tool_events(key, pending)
                         self._buffer.complete(key)
                     else:
                         self._buffer.discard(key)
@@ -95,6 +97,45 @@ class MessagesToolCallBuffer:
                 self._tools.clear()
             self._buffer.append(((kind, data),), size=size)
         return self._drain()
+
+    @staticmethod
+    def _repair_pending_tool_events(index: int, pending: _PendingTool) -> None:
+        if len(pending.events) < 2:
+            return
+        start_event = pending.events[0]
+        stop_event = pending.events[-1]
+        raw_parts: list[str] = []
+        non_json_deltas: list[SourceEvent] = []
+        for ev_kind, ev_data in pending.events[1:-1]:
+            delta = ev_data.get("delta") if ev_kind == "content_block_delta" else None
+            if (
+                isinstance(delta, dict)
+                and delta.get("type") == "input_json_delta"
+                and isinstance(delta.get("partial_json"), str)
+            ):
+                raw_parts.append(delta["partial_json"])
+            else:
+                non_json_deltas.append((ev_kind, ev_data))
+        if non_json_deltas:
+            return
+        raw_args = "".join(raw_parts)
+        repaired = repair_tool_arguments(raw_args)
+        if repaired != raw_args or not raw_parts:
+            pending.events = [
+                start_event,
+                (
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": index,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": repaired,
+                        },
+                    },
+                ),
+                stop_event,
+            ]
 
     def abandon(self) -> list[SourceEmission]:
         self._buffer.discard_pending()

@@ -20,10 +20,10 @@ from free_claude_code.core.anthropic import (
     TokenCountResponse,
     anthropic_request_snapshot,
     get_token_count,
+    scale_tokens_for_context_window,
 )
 from free_claude_code.core.diagnostics import safe_exception_message
 from free_claude_code.core.trace import trace_event
-from free_claude_code.harnesses.claude import scale_tokens_for_context_window
 
 
 class TokenCountHandler:

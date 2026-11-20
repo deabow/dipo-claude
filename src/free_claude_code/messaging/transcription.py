@@ -63,7 +63,7 @@ class TranscriptionService:
     def _transcribe_sync(self, file_path: Path) -> str:
         pipe = self._get_pipeline()
         audio = _load_audio(file_path)
-        result = pipe(audio, generate_kwargs={"language": "en", "task": "transcribe"})
+        result = pipe(audio, generate_kwargs={"task": "transcribe"})
         text = result.get("text", "") or ""
         if isinstance(text, list):
             text = " ".join(text) if text else ""

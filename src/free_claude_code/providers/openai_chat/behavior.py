@@ -103,6 +103,17 @@ class OpenAIChatBehavior:
         """Return the body passed to the upstream OpenAI-compatible client."""
         return body
 
+    async def prepare_create_body_async(
+        self,
+        body: dict[str, Any],
+        *,
+        client: Any = None,
+        request_headers: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Asynchronous hook for provider-specific body adaptation before sending."""
+        del client, request_headers
+        return self.prepare_create_body(body)
+
     def normalize_stream(self, stream: Any, _body: Mapping[str, Any]) -> Any:
         """Return the provider-specific stream view consumed by the base runner."""
         return stream

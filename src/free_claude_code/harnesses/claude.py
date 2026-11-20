@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from free_claude_code.core.anthropic import scale_tokens_for_context_window
 from free_claude_code.harnesses.environment import client_environment
 
 CLAUDE_CODE_MAX_AUTO_COMPACT_WINDOW = 190_000
@@ -22,25 +23,6 @@ def compute_auto_compact_window(model_context_window: int | None) -> int:
         return CLAUDE_CODE_MAX_AUTO_COMPACT_WINDOW
     scaled = int(min(model_context_window * 0.80, CLAUDE_CODE_MAX_AUTO_COMPACT_WINDOW))
     return max(min(CLAUDE_CODE_MIN_AUTO_COMPACT_WINDOW, model_context_window), scaled)
-
-
-def scale_tokens_for_context_window(
-    raw_tokens: int,
-    *,
-    model_context_window: int | None,
-    reference_window: int = CLAUDE_CODE_MAX_AUTO_COMPACT_WINDOW,
-) -> int:
-    """Scale reported token counts proportionally for <190k models so Claude Code auto-compacts safely."""
-    if raw_tokens <= 0:
-        return max(0, raw_tokens)
-    if (
-        model_context_window is None
-        or isinstance(model_context_window, bool)
-        or model_context_window <= 0
-        or model_context_window >= reference_window
-    ):
-        return raw_tokens
-    return int(round(raw_tokens * (reference_window / model_context_window)))
 
 
 def claude_proxy_values(

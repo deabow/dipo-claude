@@ -51,6 +51,7 @@ class VoiceNoteRequest:
     status_parse_mode: str | None = None
     message_thread_id: str | None = None
     username: str | None = None
+    file_size: int | None = None
 
     @property
     def scope(self) -> MessageScope:
@@ -193,6 +194,16 @@ class VoiceNoteFlow:
                 if cancellation is not None:
                     raise cancellation from None
                 return True
+
+            if (
+                isinstance(request.file_size, int)
+                and not isinstance(request.file_size, bool)
+                and request.file_size > MAX_AUDIO_SIZE_BYTES
+            ):
+                raise ValueError(
+                    f"Audio file too large ({request.file_size} bytes). "
+                    f"Max {MAX_AUDIO_SIZE_BYTES} bytes."
+                )
 
             with tempfile.NamedTemporaryFile(
                 suffix=request.temp_suffix, delete=False

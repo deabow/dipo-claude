@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from free_claude_code.application.errors import ApplicationUnavailableError
 from free_claude_code.config.settings import Settings
 from free_claude_code.core.async_tasks import run_sync_owned
+from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 from free_claude_code.providers.admission_registry import ProviderAdmissionRegistry
 from free_claude_code.providers.base import BaseProvider
 from free_claude_code.providers.history_negotiation import HistoryModeCache
@@ -28,6 +29,7 @@ def _load_constructor(
     provider_loaders: Mapping[str, ProviderLoader],
     settings: Settings,
     api_key_number: int,
+    adaptation_cache: ProviderAdaptationCache | None = None,
 ) -> Callable[
     [Settings, ProviderAdmissionRegistry, HistoryModeCache | None], BaseProvider
 ]:
@@ -40,6 +42,7 @@ def _load_constructor(
         if provider_id.startswith("custom_")
         else None,
         api_key_number=api_key_number,
+        adaptation_cache=adaptation_cache,
     )
 
 
@@ -50,6 +53,7 @@ async def create_provider(
     api_key_number: int = 1,
     history_cache: HistoryModeCache | None = None,
     *,
+    adaptation_cache: ProviderAdaptationCache | None = None,
     provider_loaders: Mapping[str, ProviderLoader] | None = None,
 ) -> BaseProvider:
     constructor = await run_sync_owned(
@@ -59,6 +63,7 @@ async def create_provider(
             provider_loaders or {},
             settings,
             api_key_number,
+            adaptation_cache,
         )
     )
     return constructor(settings, admission_registry, history_cache)
@@ -74,12 +79,24 @@ class ProviderRuntime:
         history_cache: HistoryModeCache | None = None,
         providers: MutableMapping[ProviderClientKey, BaseProvider] | None = None,
         *,
+        adaptation_cache: ProviderAdaptationCache | None = None,
         provider_constructor: ProviderConstructor = create_provider,
     ) -> None:
         self.settings = settings
         self._history_cache = (
             history_cache if history_cache is not None else HistoryModeCache()
         )
+        self._adaptation_cache = (
+            adaptation_cache
+            if adaptation_cache is not None
+            else (
+                self._history_cache.adaptation_cache
+                if self._history_cache.adaptation_cache is not None
+                else ProviderAdaptationCache()
+            )
+        )
+        if self._history_cache.adaptation_cache is None:
+            self._history_cache.adaptation_cache = self._adaptation_cache
         self._admission_registry = admission_registry
         self._providers = providers if providers is not None else {}
         self._provider_constructor = provider_constructor

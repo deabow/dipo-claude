@@ -10,6 +10,7 @@ from free_claude_code.application.errors import (
 from free_claude_code.config.custom_providers import CustomProviderDefinition
 from free_claude_code.config.provider_catalog import PROVIDER_CATALOG
 from free_claude_code.config.settings import Settings
+from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 from free_claude_code.providers.admission import ProviderAdmissionController
 from free_claude_code.providers.admission_registry import ProviderAdmissionRegistry
 from free_claude_code.providers.base import BaseProvider, ProviderConfig
@@ -234,7 +235,14 @@ def _load_groq() -> ProviderFactory:
         admission: ProviderAdmissionController,
         history_cache: HistoryModeCache | None = None,
     ) -> BaseProvider:
-        return GroqProvider(config, admission=admission, history_cache=history_cache)
+        return GroqProvider(
+            config,
+            admission=admission,
+            history_cache=history_cache,
+            adaptation_cache=(
+                history_cache.adaptation_cache if history_cache is not None else None
+            ),
+        )
 
     return construct
 
@@ -320,6 +328,7 @@ def prepare_provider(
     custom_definition: CustomProviderDefinition | None = None,
     *,
     api_key_number: int = 1,
+    adaptation_cache: ProviderAdaptationCache | None = None,
 ) -> Callable[
     [Settings, ProviderAdmissionRegistry, HistoryModeCache | None], BaseProvider
 ]:
@@ -372,7 +381,11 @@ def prepare_provider(
         )
         admission = admission_registry.get(provider_id, api_key=config.api_key)
         if factory is not None:
-            provider = factory(config, settings, admission, history_cache)
+            resolved_history = history_cache
+            if adaptation_cache is not None and resolved_history is not None:
+                if resolved_history.adaptation_cache is None:
+                    resolved_history.adaptation_cache = adaptation_cache
+            provider = factory(config, settings, admission, resolved_history)
             if (
                 descriptor.native_messages_passthrough
                 and type(provider).stream_native_messages
@@ -382,8 +395,17 @@ def prepare_provider(
                     f"Provider {provider_id!r} lacks native Messages execution"
                 )
             return provider
+        resolved_adaptation = adaptation_cache or (
+            history_cache.adaptation_cache if history_cache is not None else None
+        )
         return create_openai_chat_provider(
-            provider_id, config, admission, history_cache
+            provider_id,
+            config,
+            admission,
+            history_cache,
+            adaptation_cache=resolved_adaptation,
+            ollama_num_ctx=getattr(settings, "ollama_num_ctx", None),
+            ollama_keep_alive=getattr(settings, "ollama_keep_alive", None),
         )
 
     return construct

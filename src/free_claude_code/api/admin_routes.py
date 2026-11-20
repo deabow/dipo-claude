@@ -1,9 +1,14 @@
 """Local admin UI routes and APIs."""
 
+import ipaddress
+import socket
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from time import perf_counter
+from typing import cast
+from urllib.parse import urlparse
 
+import anyio
 import httpx
 from fastapi import (
     APIRouter,
@@ -546,18 +551,19 @@ async def list_admin_memories(
 ):
     require_loopback_admin(request)
     store = get_default_memory_store()
-    records = store.list_memories(
-        kind=kind,
-        project_scope=project_scope,
-        query=q,
-        limit=max(1, min(limit, 500)),
-    )
-    return _no_store(
-        {
-            "memories": [record.as_dict() for record in records],
-            "stats": store.stats(),
-        }
-    )
+    clamped_limit = max(1, min(limit, 500))
+
+    def _run() -> tuple[list[dict[str, object]], dict[str, object]]:
+        records = store.list_memories(
+            kind=kind,
+            project_scope=project_scope,
+            query=q,
+            limit=clamped_limit,
+        )
+        return [record.as_dict() for record in records], dict(store.stats())
+
+    memories, stats = await anyio.to_thread.run_sync(_run)
+    return _no_store({"memories": memories, "stats": stats})
 
 
 @router.post("/admin/api/memories")
@@ -572,7 +578,8 @@ async def create_admin_memory(
             detail=f"Invalid memory kind: {payload.kind!r}",
         )
     store = get_default_memory_store()
-    try:
+
+    def _run() -> tuple[dict[str, object], dict[str, object]]:
         record = store.upsert_memory(
             content=payload.content,
             kind=cast(MemoryKind, payload.kind),
@@ -580,12 +587,16 @@ async def create_admin_memory(
             category=payload.category,
             tags=payload.tags,
         )
+        return record.as_dict(), dict(store.stats())
+
+    try:
+        memory, stats = await anyio.to_thread.run_sync(_run)
     except DuplicateMemoryError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     get_default_session_memory_cache().invalidate()
-    return _no_store({"memory": record.as_dict(), "stats": store.stats()})
+    return _no_store({"memory": memory, "stats": stats})
 
 
 @router.put("/admin/api/memories/{memory_id}")
@@ -601,7 +612,8 @@ async def update_admin_memory(
             detail=f"Invalid memory kind: {payload.kind!r}",
         )
     store = get_default_memory_store()
-    try:
+
+    def _run() -> tuple[dict[str, object] | None, dict[str, object]]:
         record = store.update_memory(
             memory_id,
             content=payload.content,
@@ -610,14 +622,20 @@ async def update_admin_memory(
             category=payload.category,
             tags=payload.tags,
         )
+        if record is None:
+            return None, {}
+        return record.as_dict(), dict(store.stats())
+
+    try:
+        memory, stats = await anyio.to_thread.run_sync(_run)
     except DuplicateMemoryError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if record is None:
+    if memory is None:
         raise HTTPException(status_code=404, detail="Memory entry not found")
     get_default_session_memory_cache().invalidate()
-    return _no_store({"memory": record.as_dict(), "stats": store.stats()})
+    return _no_store({"memory": memory, "stats": stats})
 
 
 @router.delete("/admin/api/memories/{memory_id}")
@@ -627,11 +645,18 @@ async def delete_admin_memory(
 ):
     require_loopback_admin(request)
     store = get_default_memory_store()
-    deleted = store.delete_memory(memory_id)
+
+    def _run() -> tuple[bool, dict[str, object]]:
+        deleted = store.delete_memory(memory_id)
+        if not deleted:
+            return False, {}
+        return True, dict(store.stats())
+
+    deleted, stats = await anyio.to_thread.run_sync(_run)
     if not deleted:
         raise HTTPException(status_code=404, detail="Memory entry not found")
     get_default_session_memory_cache().invalidate()
-    return _no_store({"deleted": True, "id": memory_id, "stats": store.stats()})
+    return _no_store({"deleted": True, "id": memory_id, "stats": stats})
 
 
 @router.delete("/admin/api/memories")
@@ -642,9 +667,14 @@ async def clear_admin_memories(
 ):
     require_loopback_admin(request)
     store = get_default_memory_store()
-    removed = store.clear_memories(kind=kind, project_scope=project_scope)
+
+    def _run() -> tuple[int, dict[str, object]]:
+        removed = store.clear_memories(kind=kind, project_scope=project_scope)
+        return removed, dict(store.stats())
+
+    removed, stats = await anyio.to_thread.run_sync(_run)
     get_default_session_memory_cache().invalidate()
-    return _no_store({"cleared": removed, "stats": store.stats()})
+    return _no_store({"cleared": removed, "stats": stats})
 
 
 def _model_options(
@@ -679,6 +709,35 @@ def _local_provider_url(provider_id: str, values: dict[str, str]) -> str:
     return ""
 
 
+def _validate_local_probe_url(clean_url: str) -> str | None:
+    """Reject non-HTTP(S) schemes and link-local / cloud metadata addresses (SSRF)."""
+    parsed = urlparse(clean_url)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return "Local provider URL must use http or https with a valid hostname."
+    hostname = parsed.hostname.strip().lower()
+    if hostname in {"metadata.google.internal", "metadata.goog"}:
+        return "Cloud metadata hostnames are blocked for local provider probes."
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            return None
+        for info in infos:
+            resolved_host = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(resolved_host)
+            except ValueError:
+                continue
+            if resolved_ip.is_link_local or resolved_ip.is_multicast:
+                return "Link-local and multicast addresses are blocked for local provider probes."
+        return None
+    if ip.is_link_local or ip.is_multicast:
+        return "Link-local and multicast IP addresses are blocked for local provider probes."
+    return None
+
+
 async def _check_local_provider(
     provider_id: str, base_url: str, path: str
 ) -> JsonObject:
@@ -694,10 +753,23 @@ async def _check_local_provider(
             "error_type": None,
         }
 
+    blocked_reason = _validate_local_probe_url(clean_url)
+    if blocked_reason is not None:
+        return {
+            "provider_id": provider_id,
+            "status": "blocked_url",
+            "label": "Blocked URL",
+            "base_url": base_url,
+            "message": blocked_reason,
+            "probe_path": path,
+            "latency_ms": None,
+            "error_type": "ssrf_blocked",
+        }
+
     url = f"{clean_url}{path}"
     started = perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=1.5, follow_redirects=False) as client:
             response = await client.get(url)
         ok = 200 <= response.status_code < 300
         return {

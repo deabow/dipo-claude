@@ -1,11 +1,11 @@
 """ChatGPT Codex provider backed by shared SDK Responses execution."""
 
 import asyncio
+import hashlib
+import json
 import sys
-import uuid
 from collections.abc import AsyncIterator, Mapping
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any
 
 import httpx2
 from openai import AsyncOpenAI
@@ -13,6 +13,7 @@ from packaging.version import Version
 
 from free_claude_code.application.model_metadata import ProviderModelInfo
 from free_claude_code.core.anthropic.models import MessagesRequest
+from free_claude_code.core.cache_affinity import extract_cache_affinity_key
 from free_claude_code.core.chat_completions.request import ChatRequest
 from free_claude_code.core.gemini import GeminiRequest
 from free_claude_code.core.openai_responses import OpenAIResponsesRequest
@@ -47,9 +48,70 @@ from .endpoint import CodexEndpointContext
 from .login import OPENAI_CODEX_ORIGINATOR
 
 try:
-    FCC_VERSION = version("free-claude-code")
+    FCC_VERSION = version("dipo-claude-code")
 except PackageNotFoundError:
     FCC_VERSION = "dev"
+
+
+type CodexSessionRequest = (
+    MessagesRequest | ChatRequest | GeminiRequest | OpenAIResponsesRequest
+)
+
+
+def _resolve_codex_session_id(
+    request_headers: Mapping[str, str] | None,
+    *,
+    request: CodexSessionRequest | None = None,
+) -> str:
+    """Derive a deterministic prompt-cache session ID across turns."""
+    affinity = extract_cache_affinity_key(request_headers)
+    if affinity:
+        return affinity
+    system: object = None
+    tools: object = None
+    first_user: object = None
+    if isinstance(request, MessagesRequest):
+        system = request.system
+        tools = request.tools
+        for msg in request.messages:
+            if msg.role == "user":
+                first_user = msg.content
+                break
+    elif isinstance(request, ChatRequest):
+        tools = request.tools
+        for msg in request.messages:
+            role = msg.get("role")
+            if system is None and role in {"system", "developer"}:
+                system = msg.get("content")
+            if first_user is None and role == "user":
+                first_user = msg.get("content")
+                if system is not None:
+                    break
+    elif isinstance(request, OpenAIResponsesRequest):
+        system = request.instructions
+        tools = request.tools
+        raw_input = request.input
+        first_user = (
+            raw_input[0] if isinstance(raw_input, list) and raw_input else raw_input
+        )
+    elif isinstance(request, GeminiRequest):
+        system = request.system_instruction
+        tools = request.tools
+        first_user = request.contents[0] if request.contents else None
+    seed = json.dumps(
+        {
+            "system": system,
+            "tools": tools,
+            "first_user": first_user,
+        },
+        default=lambda obj: (
+            obj.model_dump(mode="json") if hasattr(obj, "model_dump") else str(obj)
+        ),
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+    return f"codex-{digest}"
 
 
 class OpenAICodexProvider(BaseProvider):
@@ -206,7 +268,7 @@ class OpenAICodexProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model or request.model,
             reasoning=reasoning,
-            endpoint_context=self._endpoint(session_id=str(uuid.uuid4())),
+            endpoint_context=self._endpoint(session_id=_resolve_codex_session_id(request_headers, request=request)),
             model_info=model_info,
             continuation=continuation,
         )
@@ -229,7 +291,7 @@ class OpenAICodexProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model or request.model,
             reasoning=reasoning,
-            endpoint_context=self._endpoint(session_id=str(uuid.uuid4())),
+            endpoint_context=self._endpoint(session_id=_resolve_codex_session_id(request_headers, request=request)),
             continuation=continuation,
         )
 
@@ -251,7 +313,7 @@ class OpenAICodexProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model or request.model,
             reasoning=reasoning,
-            endpoint_context=self._endpoint(session_id=str(uuid.uuid4())),
+            endpoint_context=self._endpoint(session_id=_resolve_codex_session_id(request_headers, request=request)),
             continuation=continuation,
         )
 
@@ -273,7 +335,7 @@ class OpenAICodexProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model or request.model,
             reasoning=reasoning,
-            endpoint_context=self._endpoint(session_id=str(uuid.uuid4())),
+            endpoint_context=self._endpoint(session_id=_resolve_codex_session_id(request_headers, request=request)),
             continuation=continuation,
         )
 

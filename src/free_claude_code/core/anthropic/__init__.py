@@ -47,7 +47,7 @@ from .streaming import (
     map_stop_reason,
 )
 from .thinking import ContentChunk, ContentType, ThinkTagParser
-from .tokens import get_token_count
+from .tokens import get_token_count, scale_tokens_for_context_window
 from .utils import set_if_not_none
 
 __all__ = [
@@ -95,6 +95,7 @@ __all__ = [
     "get_block_type",
     "get_token_count",
     "map_stop_reason",
+    "scale_tokens_for_context_window",
     "serialize_tool_result_content",
     "set_if_not_none",
 ]

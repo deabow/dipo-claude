@@ -142,6 +142,7 @@ def discord_voice_request_from_event(
         status_text=format_status_discord("Transcribing voice note..."),
         reply_to_message_id=reply_to,
         username=message.author.display_name,
+        file_size=getattr(attachment, "size", None),
         download_to=_download_to,
         reply_text=_reply_text,
     )

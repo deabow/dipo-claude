@@ -40,9 +40,11 @@ class ProviderCapacityLimiter:
                 self._last_discarded_at = self._admission_times.popleft()
 
             ready_at = now
-            if self._last_discarded_at is not None:
-                ready_at = max(ready_at, self._last_discarded_at + limits.rate_window)
             if len(self._admission_times) >= limits.rate_limit:
+                if self._last_discarded_at is not None:
+                    ready_at = max(
+                        ready_at, self._last_discarded_at + limits.rate_window
+                    )
                 ready_at = max(
                     ready_at,
                     self._admission_times[-limits.rate_limit] + limits.rate_window,

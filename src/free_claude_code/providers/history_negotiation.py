@@ -3,7 +3,10 @@
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 
 from free_claude_code.core.history_replay import (
     HistoryMode,
@@ -32,6 +35,7 @@ class HistoryModeCache:
 
     def __init__(self) -> None:
         self._entries: dict[HistoryKey, HistorySuggestion] = {}
+        self.adaptation_cache: ProviderAdaptationCache | None = None
 
     def read(self, key: HistoryKey) -> HistorySuggestion:
         return self._entries.get(key, HistorySuggestion())

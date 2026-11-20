@@ -27,12 +27,21 @@ def validate(directory: Path, version: str) -> None:
         "project"
     ]
     name = project["name"]
+    if name != "dipo-claude-code":
+        raise ValueError(f"Expected package name 'dipo-claude-code', got {name!r}")
     if not re.fullmatch(
         r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version
     ):
         raise ValueError("Expected a stable MAJOR.MINOR.PATCH release version")
-    if "version" in project or "version" not in project.get("dynamic", []):
-        raise ValueError("Release source must use dynamic version metadata")
+    has_dynamic = "version" not in project and "version" in project.get("dynamic", [])
+    has_static = (
+        project.get("version") == version
+        and "version" not in project.get("dynamic", [])
+    )
+    if not (has_dynamic or has_static):
+        raise ValueError(
+            "Release source must use dynamic version metadata or matching project.version"
+        )
     stem = f"{name.replace('-', '_')}-{version}"
     wheel_path = directory / f"{stem}-py3-none-any.whl"
     sdist_path = directory / f"{stem}.tar.gz"

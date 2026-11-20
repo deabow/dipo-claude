@@ -65,20 +65,38 @@ def next_version(previous: str, kind: str) -> str:
 
 def check_packaging(head: str) -> None:
     project = tomllib.loads(git("show", f"{head}:pyproject.toml"))["project"]
-    if (
-        project["name"] != "free-claude-code"
-        or "version" in project
-        or "version" not in project.get("dynamic", [])
+    if project["name"] != "dipo-claude-code":
+        raise ValueError("Package name must be 'dipo-claude-code'")
+    requires_python = project.get("requires-python", "")
+    if not re.fullmatch(
+        r"(?:==|>=)(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?",
+        requires_python,
     ):
-        raise ValueError("FCC must declare a dynamic version without project.version")
+        raise ValueError("pyproject.toml must declare a >= or == requires-python")
+    has_dynamic = "version" not in project and "version" in project.get("dynamic", [])
+    has_static = (
+        isinstance(project.get("version"), str)
+        and VERSION.fullmatch(project["version"]) is not None
+        and "version" not in project.get("dynamic", [])
+    )
+    if not (has_dynamic or has_static):
+        raise ValueError(
+            "Dipo Code must declare a dynamic version or valid static MAJOR.MINOR.PATCH version"
+        )
     lock = tomllib.loads(git("show", f"{head}:uv.lock"))
+    if lock.get("requires-python") and lock["requires-python"] != requires_python:
+        raise ValueError("uv.lock requires-python must match pyproject.toml")
     roots = [
         p
         for p in lock["package"]
-        if p["name"] == "free-claude-code" and p.get("source") == {"editable": "."}
+        if p["name"] == "dipo-claude-code" and p.get("source") == {"editable": "."}
     ]
-    if len(roots) != 1 or "version" in roots[0]:
-        raise ValueError("uv.lock must have one editable FCC package without a version")
+    if len(roots) != 1:
+        raise ValueError(
+            "uv.lock must have one editable dipo-claude-code package"
+        )
+    if has_dynamic and "version" in roots[0]:
+        raise ValueError("uv.lock must have one editable package without a version")
 
 
 def check(base: str, head: str, title: str) -> None:

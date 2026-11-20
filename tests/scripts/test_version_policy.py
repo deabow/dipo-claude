@@ -49,12 +49,12 @@ def history_template(tmp_path_factory):
     write(
         tmp_path,
         "pyproject.toml",
-        '[project]\nname="free-claude-code"\ndynamic=["version"]\n',
+        '[project]\nname="dipo-claude-code"\nrequires-python=">=3.12"\ndynamic=["version"]\n',
     )
     write(
         tmp_path,
         "uv.lock",
-        '[[package]]\nname="free-claude-code"\nsource={editable="."}\n',
+        'requires-python=">=3.12"\n[[package]]\nname="dipo-claude-code"\nsource={editable="."}\n',
     )
     write(tmp_path, "src/file.py", "original\n")
     return tmp_path, commit(tmp_path)
@@ -183,7 +183,9 @@ def test_title_is_data_and_multiple_commits_have_one_intent(history):
 def test_manual_version_is_rejected(history):
     repo, base = history
     write(
-        repo, "pyproject.toml", '[project]\nname="free-claude-code"\nversion="1.2.3"\n'
+        repo,
+        "pyproject.toml",
+        '[project]\nname="dipo-claude-code"\nrequires-python=">=3.12"\nversion="invalid"\n',
     )
     commit(repo)
     assert check(repo, base, "patch: Manual version").returncode != 0

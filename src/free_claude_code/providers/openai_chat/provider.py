@@ -20,6 +20,7 @@ from free_claude_code.core.reasoning import (
 )
 from free_claude_code.core.stream_output import StreamOutput
 from free_claude_code.core.stream_recovery import ContinuationSeed
+from free_claude_code.providers.adaptation_cache import ProviderAdaptationCache
 from free_claude_code.providers.admission import (
     ProviderAdmissionController,
     ProviderOperationKind,
@@ -51,6 +52,7 @@ class OpenAIChatProvider(BaseProvider):
         behavior: OpenAIChatBehavior | None = None,
         admission: ProviderAdmissionController,
         history_cache: HistoryModeCache | None = None,
+        adaptation_cache: ProviderAdaptationCache | None = None,
         default_headers: Mapping[str, str] | None = None,
         api_key_provider: OpenAIAsyncCredentialProvider | None = None,
         client: AsyncOpenAI | None = None,
@@ -82,6 +84,7 @@ class OpenAIChatProvider(BaseProvider):
             client=self._client,
             admission=admission,
             history_cache=self._history_cache,
+            adaptation_cache=adaptation_cache,
             behavior=behavior,
             read_timeout_s=config.http_read_timeout,
             log_raw_sse_events=config.log_raw_sse_events,
@@ -257,6 +260,7 @@ class OpenAIChatProvider(BaseProvider):
             response_model=response_model,
             reasoning=reasoning,
             endpoint_context=endpoint_context,
+            model_info=model_info,
             request_headers=request_headers,
             continuation=continuation,
         )
@@ -281,6 +285,7 @@ class OpenAIChatProvider(BaseProvider):
             response_model=response_model,
             reasoning=reasoning,
             endpoint_context=endpoint_context,
+            model_info=model_info,
             request_headers=request_headers,
             continuation=continuation,
         )
@@ -305,6 +310,7 @@ class OpenAIChatProvider(BaseProvider):
             response_model=response_model,
             reasoning=reasoning,
             endpoint_context=endpoint_context,
+            model_info=model_info,
             request_headers=request_headers,
             continuation=continuation,
         )

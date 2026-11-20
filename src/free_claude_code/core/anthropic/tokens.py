@@ -139,3 +139,25 @@ def get_token_count(
         total_tokens += len(tools) * 5
 
     return max(1, total_tokens)
+
+
+DEFAULT_TOKEN_SCALING_REFERENCE_WINDOW = 190_000
+
+
+def scale_tokens_for_context_window(
+    raw_tokens: int,
+    *,
+    model_context_window: int | None,
+    reference_window: int = DEFAULT_TOKEN_SCALING_REFERENCE_WINDOW,
+) -> int:
+    """Scale reported token counts proportionally for <190k models so Claude Code auto-compacts safely."""
+    if raw_tokens <= 0:
+        return max(0, raw_tokens)
+    if (
+        model_context_window is None
+        or isinstance(model_context_window, bool)
+        or model_context_window <= 0
+        or model_context_window >= reference_window
+    ):
+        return raw_tokens
+    return int(round(raw_tokens * (reference_window / model_context_window)))

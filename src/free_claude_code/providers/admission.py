@@ -19,6 +19,7 @@ from loguru import logger
 
 from free_claude_code.config.constants import PROVIDER_MAX_ATTEMPTS_DEFAULT
 from free_claude_code.core.diagnostics import reported_http_status
+from free_claude_code.core.failures import ExecutionFailure, FailureKind
 from free_claude_code.core.stream_delivery import (
     StreamDeliveryState,
     current_stream_delivery,
@@ -49,6 +50,7 @@ T = TypeVar("T")
 DEFAULT_UPSTREAM_BASE_DELAY = 2.0
 DEFAULT_UPSTREAM_MAX_DELAY = 60.0
 DEFAULT_UPSTREAM_JITTER = 1.0
+DEFAULT_AUTH_QUARANTINE_SECONDS = 60.0
 
 _quiet_discovery = ContextVar("quiet_discovery_recovery_logs", default=False)
 
@@ -403,7 +405,12 @@ class ProviderAttempt:
         retryable = verdict.retryable
         self._execution._record_failure(error)
         if not retryable:
-            await self._controller._attempt_rejected(self._execution, self._permit)
+            await self._controller._attempt_rejected(
+                self._execution,
+                self._permit,
+                error=effective_error,
+                auth_status=verdict.auth_status,
+            )
             self._execution.fail(error)
             self._resolve("rejected", status=status, error=effective_error)
             return ProviderFailureDecision(
@@ -515,8 +522,11 @@ class ProviderAdmissionController:
         base_delay: float = DEFAULT_UPSTREAM_BASE_DELAY,
         max_delay: float = DEFAULT_UPSTREAM_MAX_DELAY,
         jitter: float = DEFAULT_UPSTREAM_JITTER,
+        auth_quarantine_seconds: float = DEFAULT_AUTH_QUARANTINE_SECONDS,
         capacity: ProviderCapacityLimiter | None = None,
     ) -> None:
+        if auth_quarantine_seconds < 0:
+            raise ValueError("auth_quarantine_seconds must be >= 0")
         limits = ProviderAdmissionLimits(
             rate_limit, rate_window, max_concurrency, max_attempts
         )
@@ -524,6 +534,9 @@ class ProviderAdmissionController:
 
         self._provider_name = provider_name
         self._max_attempts = max_attempts
+        self._auth_quarantine_seconds = auth_quarantine_seconds
+        self._quarantined_until: float | None = None
+        self._quarantine_error: Exception | None = None
         self._capacity = capacity or ProviderCapacityLimiter(limits)
         self._changed = asyncio.Event()
         self._expiry_timer: asyncio.TimerHandle | None = None
@@ -540,6 +553,20 @@ class ProviderAdmissionController:
             max_concurrency,
             max_attempts,
         )
+
+    @property
+    def is_quarantined(self) -> bool:
+        """Whether this credential controller is quarantined after an auth failure."""
+        return (
+            self._quarantined_until is not None
+            and time.monotonic() < self._quarantined_until
+        )
+
+    def clear_quarantine(self) -> None:
+        """Clear credential quarantine (for instance after a token refresh)."""
+        self._quarantined_until = None
+        self._quarantine_error = None
+        self._wake_recovery_waiters()
 
     def start_execution(
         self,
@@ -617,6 +644,18 @@ class ProviderAdmissionController:
                 raise terminal_error
             if not execution.can_attempt:
                 raise RuntimeError("provider execution is terminal or exhausted")
+            if self._quarantined_until is not None:
+                if time.monotonic() < self._quarantined_until:
+                    failure = self._quarantine_error or ExecutionFailure(
+                        FailureKind.AUTHENTICATION,
+                        401,
+                        "Provider credential is quarantined after authentication failure.",
+                        False,
+                    )
+                    execution.fail(failure)
+                    raise failure
+                self._quarantined_until = None
+                self._quarantine_error = None
             changed = self._changed
             episode = self._episodes.get(execution.model)
             if episode is None:
@@ -718,6 +757,8 @@ class ProviderAdmissionController:
         execution: ProviderExecution,
         permit: _GatePermit,
     ) -> None:
+        self._quarantined_until = None
+        self._quarantine_error = None
         if not permit.probe:
             return
         episode = self._matching_probe(execution, permit)
@@ -755,18 +796,58 @@ class ProviderAdmissionController:
         self,
         execution: ProviderExecution,
         permit: _GatePermit,
+        *,
+        error: Exception | None = None,
+        auth_status: int | None = None,
     ) -> None:
-        """Close a probe episode when upstream responds with a final rejection."""
+        """Handle a final rejection: quarantine on 401/403 or re-elect a probe on 400."""
+        if auth_status in {401, 403} and self._auth_quarantine_seconds > 0:
+            now = time.monotonic()
+            deadline = now + self._auth_quarantine_seconds
+            auth_error = error or ExecutionFailure(
+                FailureKind.AUTHENTICATION
+                if auth_status == 401
+                else FailureKind.PERMISSION,
+                auth_status,
+                "Provider credential rejected authentication.",
+                False,
+            )
+            self._quarantined_until = deadline
+            self._quarantine_error = auth_error
+            episode = (
+                self._matching_probe(execution, permit)
+                if permit.probe
+                else self._episodes.get(execution.model)
+            )
+            if episode is not None:
+                self._finish_recovery_episode(episode, auth_error, deadline)
+                trace_event(
+                    stage="provider",
+                    event="provider.recovery.closed",
+                    source="provider",
+                    provider=self._provider_name,
+                    request_id=execution.request_id,
+                    model=execution.model,
+                    generation=episode.generation,
+                    attempt=execution.attempts_started,
+                    outcome="auth_quarantined",
+                )
+            else:
+                self._notify_recovery_waiters()
+            return
+
         if not permit.probe:
             return
         episode = self._matching_probe(execution, permit)
         if episode is None:
             return
-        del self._episodes[execution.model]
+        episode.leader = None
+        episode.probe_active = False
+        episode.ready_at = time.monotonic()
         self._notify_recovery_waiters()
         trace_event(
             stage="provider",
-            event="provider.recovery.closed",
+            event="provider.recovery.probe_rearmed",
             source="provider",
             provider=self._provider_name,
             request_id=execution.request_id,

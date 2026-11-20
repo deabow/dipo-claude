@@ -6,6 +6,7 @@ from copy import deepcopy
 from hashlib import sha256
 from typing import Any
 
+from ..chat_completions.tool_calls import repair_tool_arguments
 from ..failures import ExecutionFailure, FailureKind
 from ..history_replay import (
     ReplayRecord,
@@ -44,8 +45,9 @@ def conversion_failure(message: str) -> ExecutionFailure:
 
 
 def function_arguments(arguments: str) -> JsonObject:
+    repaired = repair_tool_arguments(arguments)
     try:
-        value = json.loads(arguments)
+        value = json.loads(repaired)
         json.dumps(value, allow_nan=False)
     except (ValueError, TypeError) as error:
         raise conversion_failure(

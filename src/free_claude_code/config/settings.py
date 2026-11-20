@@ -422,6 +422,22 @@ class Settings(BaseModel):
         default="http://localhost:11434",
         validation_alias="OLLAMA_BASE_URL",
     )
+    ollama_num_ctx: Annotated[int | None, BeforeValidator(_empty_to_none)] = Field(
+        default=None,
+        ge=1024,
+        validation_alias="OLLAMA_NUM_CTX",
+    )
+    ollama_keep_alive: NonEmptyString = Field(
+        default="30m",
+        validation_alias="OLLAMA_KEEP_ALIVE",
+    )
+
+    # ==================== Inbound Request Limits ====================
+    max_request_body_bytes: int = Field(
+        default=25 * 1024 * 1024,
+        ge=1024,
+        validation_alias="MAX_REQUEST_BODY_BYTES",
+    )
 
     # ==================== Model ====================
     # All Claude model requests are mapped to this single model (fallback)

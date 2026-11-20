@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..chat_completions.tool_calls import repair_tool_arguments
 from ..failures import ExecutionFailure, FailureKind
 from ..stream_recovery import SourceRecoverySnapshot, StreamFailureContext
 from ..tool_call_buffer import OrderedToolCallBuffer, RetentionBudget
@@ -269,6 +270,28 @@ class ResponsesToolCallBuffer:
                 for kind, data in events:
                     if kind == prefix + ".done":
                         data[field] = final[field]
+        if final.get("type") == "function_call":
+            raw_args = final.get(field) if isinstance(final.get(field), str) else ""
+            repaired_args = repair_tool_arguments(raw_args)
+            if repaired_args != raw_args or not raw_args:
+                final[field] = repaired_args
+                events = [
+                    (kind, data)
+                    for kind, data in events
+                    if kind not in {prefix + ".delta", prefix + ".done"}
+                ]
+                events.append(
+                    (
+                        prefix + ".delta",
+                        {"type": prefix + ".delta", **common, "delta": repaired_args},
+                    )
+                )
+                events.append(
+                    (
+                        prefix + ".done",
+                        {"type": prefix + ".done", **common, field: repaired_args},
+                    )
+                )
         events.append(
             (
                 "response.output_item.done",

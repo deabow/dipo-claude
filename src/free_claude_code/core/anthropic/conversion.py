@@ -206,10 +206,20 @@ _EXAMPLE_TAG_RE = re.compile(
     r"<example\b[^>]*>.*?</example>", re.DOTALL | re.IGNORECASE
 )
 _FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+_CRITICAL_CONSTRAINT_RE = re.compile(
+    r"(?:old_string|new_string|unique|replace_all|\bread\s+(?:tool|file)\b|"
+    r"\bimportant\s*:|\bcritical\s*:|\bwarning\s*:|\bnever\b|\bmust\b|\bdo\s+not\b|"
+    r"\btimeout\b|\babsolute\s+path|\bindentation\b|\bwhitespace\b|\bquoting\b|\bescap)",
+    re.IGNORECASE,
+)
 
 
-def compact_tool_description(description: str) -> str:
-    """Trim verbose multi-paragraph usage examples down to the core summary paragraph."""
+def compact_tool_description(
+    description: str,
+    *,
+    max_chars: int = 1200,
+) -> str:
+    """Tiered token-budget compaction preserving critical usage constraints (Edit/Bash)."""
     if not description:
         return ""
     cleaned = _EXAMPLE_TAG_RE.sub("", description)
@@ -221,7 +231,36 @@ def compact_tool_description(description: str) -> str:
     ]
     if not paragraphs:
         return description.strip()
-    return paragraphs[0]
+
+    # Tier 1: Core summary paragraph is always retained first.
+    kept: list[str] = [paragraphs[0]]
+    used = len(paragraphs[0])
+
+    # Tier 2: Preserve paragraphs/lines carrying critical operational constraints
+    # (e.g. Edit's old_string uniqueness & Read-before-Edit rule, Bash IMPORTANT/DO NOT rules).
+    remaining_candidates: list[str] = []
+    for paragraph in paragraphs[1:]:
+        if _CRITICAL_CONSTRAINT_RE.search(paragraph):
+            lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+            critical_lines = [
+                line for line in lines if _CRITICAL_CONSTRAINT_RE.search(line)
+            ]
+            snippet = "\n".join(critical_lines) if len(lines) > 2 and critical_lines else paragraph
+            if snippet not in kept and used + 2 + len(snippet) <= max_chars:
+                kept.append(snippet)
+                used += 2 + len(snippet)
+        else:
+            remaining_candidates.append(paragraph)
+
+    # Tier 3: Pack extra context only when well within budget and non-verbose.
+    if len(paragraphs) > 2:
+        soft_cap = int(max_chars * 0.75)
+        for paragraph in remaining_candidates:
+            if len(paragraph) <= 220 and used + 2 + len(paragraph) <= soft_cap:
+                kept.append(paragraph)
+                used += 2 + len(paragraph)
+
+    return "\n\n".join(kept)
 
 
 def _openai_system_text(

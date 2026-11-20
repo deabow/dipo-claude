@@ -67,11 +67,12 @@ runs:
         import tomllib
 
         project = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
-        stable = r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
-        python = re.fullmatch("==" + stable, project["project"]["requires-python"])
-        uv = re.fullmatch(">=" + stable, project["tool"]["uv"]["required-version"])
+        py_stable = r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?)"
+        uv_stable = r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+        python = re.fullmatch(r"(?:==|>=)" + py_stable, project["project"]["requires-python"])
+        uv = re.fullmatch(">=" + uv_stable, project["tool"]["uv"]["required-version"])
         if python is None or uv is None:
-            raise SystemExit("Expected exact ==Python and minimum >=uv versions in pyproject.toml")
+            raise SystemExit("Expected == or >= Python version and minimum >=uv version in pyproject.toml")
         print(python[1], uv[1])
         PY
         )"

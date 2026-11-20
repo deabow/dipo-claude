@@ -343,9 +343,15 @@ def _loopback_request(
 def test_admin_memory_endpoints_crud(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    import anyio
     import json
     from fastapi import HTTPException
     import free_claude_code.memory.store as store_mod
+
+    async def _inline_run_sync(func, *args, **_kwargs):
+        return func(*args)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", _inline_run_sync)
 
     store = MemoryStore(tmp_path / ".fcc" / "memory.db")
     store_mod._DEFAULT_STORE = store

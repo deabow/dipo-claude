@@ -17,13 +17,14 @@ from free_claude_code.core.tool_call_buffer import RetentionBudget
 from free_claude_code.core.trace import close_stream_input
 
 type WireProtocol = Literal["messages", "responses", "chat", "gemini"]
+type NativeJsonMode = bool | Literal["auto"]
 
 
 async def collect_response(
     body: AsyncIterator[StreamOutput],
     *,
     protocol: WireProtocol,
-    native_json: bool = False,
+    native_json: NativeJsonMode = False,
 ) -> tuple[str, ...]:
     packets = await collect_response_packets(
         body, protocol=protocol, native_json=native_json
@@ -35,7 +36,7 @@ async def collect_response_packets(
     body: AsyncIterator[StreamOutput],
     *,
     protocol: WireProtocol,
-    native_json: bool = False,
+    native_json: NativeJsonMode = False,
 ) -> tuple[StreamOutput, ...]:
     """Retain completion evidence from the same private attempt as the frames."""
     state = StreamDeliveryState()
@@ -83,10 +84,15 @@ async def collected_frames(
 
 
 def _validate(
-    frames: Iterable[str], *, protocol: WireProtocol, native_json: bool
+    frames: Iterable[str], *, protocol: WireProtocol, native_json: NativeJsonMode
 ) -> None:
-    if native_json:
-        data = json.loads("".join(frames))
+    frame_list = tuple(frames)
+    is_native_json = native_json is True
+    if native_json == "auto" and protocol == "messages":
+        joined = "".join(frame_list).lstrip()
+        is_native_json = joined.startswith("{")
+    if is_native_json:
+        data = json.loads("".join(frame_list))
         if (
             not isinstance(data, dict)
             or data.get("type") != "message"
@@ -99,7 +105,7 @@ def _validate(
     message_reason = False
     choices: dict[int, bool] = {}
     chat_done = False
-    for chunk in frames:
+    for chunk in frame_list:
         for raw in decoder.feed_frames(chunk):
             if raw.strip() == "data: [DONE]":
                 chat_done = True

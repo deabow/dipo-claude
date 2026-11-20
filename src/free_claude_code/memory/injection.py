@@ -411,3 +411,91 @@ def inject_memory_into_request(
         return request
     return request.model_copy(update={"system": updated_system})
 
+
+def _inject_memory_into_raw_system(system: Any, memory_block: str) -> Any:
+    """Inject `<long_term_memory>` into a raw JSON `system` value preserving cache_control."""
+    if not memory_block or not memory_block.strip():
+        return system
+    existing_text = _extract_system_text(system)
+    if _LONG_TERM_MEMORY_OPEN in existing_text:
+        return system
+    if system is None:
+        return [
+            {
+                "type": "text",
+                "text": memory_block,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+    if isinstance(system, str):
+        return f"{memory_block}\n\n{system}" if system.strip() else memory_block
+    if isinstance(system, list):
+        if not system:
+            return [
+                {
+                    "type": "text",
+                    "text": memory_block,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]
+        cloned = [
+            dict(item) if isinstance(item, Mapping) else item for item in system
+        ]
+        cached_indices = [
+            idx
+            for idx, blk in enumerate(cloned)
+            if isinstance(blk, Mapping) and isinstance(blk.get("cache_control"), Mapping)
+        ]
+        if cached_indices:
+            target_idx = cached_indices[-1]
+            target_blk = dict(cloned[target_idx])
+            existing = str(target_blk.get("text") or "")
+            target_blk["text"] = (
+                f"{existing}\n\n{memory_block}" if existing.strip() else memory_block
+            )
+            cloned[target_idx] = target_blk
+            return cloned
+        return [
+            {
+                "type": "text",
+                "text": memory_block,
+                "cache_control": {"type": "ephemeral"},
+            },
+            *cloned,
+        ]
+    return system
+
+
+def inject_memory_into_native_body(
+    body: Mapping[str, Any],
+    *,
+    store: MemoryStore,
+    session_cache: SessionMemoryCache | None = None,
+    request_headers: Mapping[str, str] | None = None,
+    max_tokens: int = DEFAULT_MEMORY_MAX_TOKENS,
+) -> dict[str, Any]:
+    """Inject `<long_term_memory>` into a raw NativeMessagesRequest JSON payload."""
+    from free_claude_code.core.anthropic.models import normalize_inline_system_messages
+
+    normalized = normalize_inline_system_messages(dict(body))
+    if not isinstance(normalized, Mapping):
+        return dict(body)
+    try:
+        parsed_req = MessagesRequest.model_validate(normalized)
+    except Exception:
+        return dict(body)
+    memory_block = resolve_session_memory_block(
+        parsed_req,
+        store=store,
+        session_cache=session_cache,
+        request_headers=request_headers,
+        max_tokens=max_tokens,
+    )
+    if not memory_block:
+        return dict(body)
+    result = dict(body)
+    updated_system = _inject_memory_into_raw_system(result.get("system"), memory_block)
+    if updated_system is not result.get("system"):
+        result["system"] = updated_system
+    return result
+

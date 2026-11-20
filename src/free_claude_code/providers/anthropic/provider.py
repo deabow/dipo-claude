@@ -44,7 +44,7 @@ from free_claude_code.providers.http import maybe_await_aclose
 from free_claude_code.providers.model_listing import ModelListResponseError
 from free_claude_code.providers.recovery_errors import ProviderRecoveryExhausted
 
-from .headers import api_headers, native_request
+from .headers import api_headers, extract_safe_protocol_headers, native_request
 from .models import AnthropicModelRecord, model_record
 
 
@@ -266,6 +266,7 @@ class AnthropicProvider(BaseProvider):
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
+        safe_headers = extract_safe_protocol_headers(request_headers)
         record = await self.model_record(request.model)
         stream = self._transport(record).stream_messages(
             request,
@@ -273,6 +274,7 @@ class AnthropicProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model,
             reasoning=reasoning,
+            request_headers=safe_headers or None,
             model_info=record.info,
             continuation=continuation,
         )
@@ -294,13 +296,16 @@ class AnthropicProvider(BaseProvider):
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
+        safe_headers = extract_safe_protocol_headers(request_headers)
         record = await self.model_record(request.model)
         stream = self._transport(record).stream_chat(
             request,
             endpoint_context=self._snapshot,
+            input_tokens=input_tokens,
             request_id=request_id,
             response_model=response_model,
             reasoning=reasoning,
+            request_headers=safe_headers or None,
             model_info=record.info,
             continuation=continuation,
         )
@@ -322,6 +327,7 @@ class AnthropicProvider(BaseProvider):
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
+        safe_headers = extract_safe_protocol_headers(request_headers)
         record = await self.model_record(request.model)
         stream = self._transport(record).stream_gemini(
             request,
@@ -329,6 +335,7 @@ class AnthropicProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model,
             reasoning=reasoning,
+            request_headers=safe_headers or None,
             model_info=record.info,
             continuation=continuation,
         )
@@ -350,6 +357,7 @@ class AnthropicProvider(BaseProvider):
         model_info: ProviderModelInfo | None = None,
         continuation: ContinuationSeed | None = None,
     ) -> AsyncIterator[StreamOutput]:
+        safe_headers = extract_safe_protocol_headers(request_headers)
         record = await self.model_record(request.model)
         stream = self._transport(record).stream_responses(
             request,
@@ -357,6 +365,7 @@ class AnthropicProvider(BaseProvider):
             request_id=request_id,
             response_model=response_model,
             reasoning=reasoning,
+            request_headers=safe_headers or None,
             model_info=record.info,
             continuation=continuation,
         )

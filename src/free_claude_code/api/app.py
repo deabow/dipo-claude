@@ -1,5 +1,8 @@
 """Pure FastAPI application factory."""
 
+from collections.abc import Awaitable, Callable
+from typing import Any
+
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import (
     http_exception_handler,
@@ -49,6 +52,89 @@ from .routes import router
 from .validation_log import summarize_request_validation_body
 
 
+class _RequestBodyTooLargeError(Exception):
+    """Raised internally when a streaming request body exceeds the configured limit."""
+
+
+class RequestBodySizeLimitMiddleware:
+    """ASGI middleware enforcing a configurable max request body size (default 25MB)."""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        max_bytes_getter: Callable[[], int],
+    ) -> None:
+        self._app = app
+        self._max_bytes_getter = max_bytes_getter
+
+    async def __call__(
+        self,
+        scope: dict[str, Any],
+        receive: Callable[[], Awaitable[dict[str, Any]]],
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        if scope.get("type") != "http":
+            await self._app(scope, receive, send)
+            return
+
+        max_bytes = self._max_bytes_getter()
+        for name, value in scope.get("headers") or ():
+            if name == b"content-length":
+                try:
+                    if int(value) > max_bytes:
+                        response = self._too_large_response(scope, max_bytes)
+                        await response(scope, receive, send)
+                        return
+                except ValueError:
+                    pass
+                break
+
+        received = 0
+        response_started = False
+
+        async def bounded_receive() -> dict[str, Any]:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                body = message.get("body", b"")
+                received += len(body)
+                if received > max_bytes:
+                    raise _RequestBodyTooLargeError()
+            return message
+
+        async def tracked_send(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self._app(scope, bounded_receive, tracked_send)
+        except _RequestBodyTooLargeError:
+            if not response_started:
+                response = self._too_large_response(scope, max_bytes)
+                await response(scope, receive, send)
+
+    @staticmethod
+    def _too_large_response(scope: dict[str, Any], max_bytes: int) -> JSONResponse:
+        path = str(scope.get("path", ""))
+        message = f"Request body exceeds maximum allowed size of {max_bytes} bytes."
+        if generation_api(path) == "gemini":
+            content = gemini_error_payload(413, message)
+        elif generation_api(path) in {"responses", "chat"}:
+            content = openai_error_payload(
+                message=message, error_type="invalid_request_error"
+            )
+        else:
+            content = anthropic_error_payload(
+                error_type="request_too_large",
+                message=message,
+                request_id=None,
+            )
+        return JSONResponse(status_code=413, content=content)
+
+
 def create_app(services: ApiServices) -> FastAPI:
     """Create the HTTP adapter around explicitly supplied runtime services."""
     app = FastAPI(title="Claude Code Proxy", version=package_version())
@@ -57,6 +143,10 @@ def create_app(services: ApiServices) -> FastAPI:
     app.add_middleware(ClientRequestLifetimeMiddleware)
     app.add_middleware(RequestOutcomeMiddleware)
     app.add_middleware(RequestCorrelationMiddleware)
+    app.add_middleware(
+        RequestBodySizeLimitMiddleware,
+        max_bytes_getter=lambda: services.requests.current_settings().max_request_body_bytes,
+    )
 
     app.include_router(admin_router)
     app.include_router(code_router)

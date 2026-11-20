@@ -20,6 +20,39 @@ def api_headers(api_key: str, workspace_id: str | None = None) -> dict[str, str]
     return headers
 
 
+def extract_safe_protocol_headers(
+    headers: Mapping[str, str] | None,
+    *,
+    extra_betas: list[object] | tuple[object, ...] = (),
+) -> dict[str, str]:
+    """Extract only validated ``anthropic-version`` and ``anthropic-beta`` headers."""
+    incoming = {key.lower(): value for key, value in (headers or {}).items()}
+    protocol: dict[str, str] = {}
+    version = incoming.get("anthropic-version")
+    if version is not None:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", version) is None:
+            raise InvalidRequestError("Invalid anthropic-version header.")
+        try:
+            date.fromisoformat(version)
+        except ValueError as error:
+            raise InvalidRequestError("Invalid anthropic-version header.") from error
+        protocol["anthropic-version"] = version
+    values = [
+        value.strip()
+        for value in incoming.get("anthropic-beta", "").split(",")
+        if value.strip()
+    ]
+    for beta in [*values, *extra_betas]:
+        if not isinstance(beta, str) or _BETA.fullmatch(beta) is None:
+            raise InvalidRequestError(
+                "Messages beta names must be valid header tokens."
+            )
+    merged = tuple(dict.fromkeys([*values, *extra_betas]))
+    if merged:
+        protocol["anthropic-beta"] = ",".join(merged)
+    return protocol
+
+
 def native_request(
     body: JsonObject,
     headers: Mapping[str, str] | None,
@@ -37,31 +70,8 @@ def native_request(
                     f"Messages extra_body cannot override {key!r}."
                 )
             result[key] = value
-    incoming = {key.lower(): value for key, value in (headers or {}).items()}
-    protocol: dict[str, str] = {}
-    version = incoming.get("anthropic-version")
-    if version is not None:
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", version) is None:
-            raise InvalidRequestError("Invalid anthropic-version header.")
-        try:
-            date.fromisoformat(version)
-        except ValueError as error:
-            raise InvalidRequestError("Invalid anthropic-version header.") from error
-        protocol["anthropic-version"] = version
     betas = result.pop("betas", [])
     if not isinstance(betas, list) or any(not isinstance(beta, str) for beta in betas):
         raise InvalidRequestError("Messages betas must be a list of header tokens.")
-    values = [
-        value.strip()
-        for value in incoming.get("anthropic-beta", "").split(",")
-        if value.strip()
-    ]
-    for beta in [*values, *betas]:
-        if not isinstance(beta, str) or _BETA.fullmatch(beta) is None:
-            raise InvalidRequestError(
-                "Messages beta names must be valid header tokens."
-            )
-    merged = tuple(dict.fromkeys([*values, *betas]))
-    if merged:
-        protocol["anthropic-beta"] = ",".join(merged)
+    protocol = extract_safe_protocol_headers(headers, extra_betas=betas)
     return result, protocol
