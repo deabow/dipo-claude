@@ -806,6 +806,52 @@ class Settings(BaseModel):
         validation_alias="MEMORY_LLM_DISTILLATION_ENABLED",
     )
 
+    # ==================== Dipo Code v3.0: Smart Routing, Key Pool, Hygiene & Budget ====================
+    auto_key_rotation_enabled: bool = Field(
+        default=True,
+        validation_alias="AUTO_KEY_ROTATION_ENABLED",
+    )
+    smart_routing_enabled: bool = Field(
+        default=False,
+        validation_alias="SMART_ROUTING_ENABLED",
+    )
+    smart_fast_model: OptionalNonEmptyString = Field(
+        default=None,
+        validation_alias="SMART_FAST_MODEL",
+    )
+    smart_reasoning_model: OptionalNonEmptyString = Field(
+        default=None,
+        validation_alias="SMART_REASONING_MODEL",
+    )
+    context_hygiene_enabled: bool = Field(
+        default=True,
+        validation_alias="CONTEXT_HYGIENE_ENABLED",
+    )
+    context_prune_keep_recent_turns: int = Field(
+        default=6,
+        ge=2,
+        le=50,
+        validation_alias="CONTEXT_PRUNE_KEEP_RECENT_TURNS",
+    )
+    context_prune_tool_char_limit: int = Field(
+        default=4000,
+        ge=500,
+        le=100_000,
+        validation_alias="CONTEXT_PRUNE_TOOL_CHAR_LIMIT",
+    )
+    daily_budget_usd: float | None = Field(
+        default=None,
+        validation_alias="DAILY_BUDGET_USD",
+    )
+    monthly_budget_usd: float | None = Field(
+        default=None,
+        validation_alias="MONTHLY_BUDGET_USD",
+    )
+    budget_fallback_model: OptionalNonEmptyString = Field(
+        default=None,
+        validation_alias="BUDGET_FALLBACK_MODEL",
+    )
+
     # ==================== Server ====================
     host: NonEmptyString = Field(default="127.0.0.1", validation_alias="HOST")
     port: int = Field(default=8082, validation_alias="PORT")

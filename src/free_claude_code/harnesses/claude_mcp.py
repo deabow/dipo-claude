@@ -11,6 +11,7 @@ from typing import Any
 from loguru import logger
 
 DIPO_MCP_SERVER_NAME = "dipo-memory"
+DIPO_CODEBASE_MCP_SERVER_NAME = "dipo-codebase"
 DIPO_MANAGED_MARKER = "<!-- dipo-code-managed -->"
 
 _MANAGED_SLASH_COMMANDS: dict[str, str] = {
@@ -60,6 +61,31 @@ Guidelines:
 - If `$ARGUMENTS` starts with `--global`, strip `--global` and pass `kind: "global"` with the remaining keyword as `query`.
 - Otherwise pass the current working directory as `project_scope` and `$ARGUMENTS` as `query` so unrelated projects and global memories are never deleted accidentally.
 - Report the exact count of deleted memories.
+""",
+    "map.md": f"""{DIPO_MANAGED_MARKER}
+---
+description: Generate a fast AST structural Repo Map of the current project via Dipo Codebase MCP.
+argument-hint: "[optional subdirectory path]"
+---
+
+Use the `dipo-codebase` MCP tool `codebase_repo_map` on `$ARGUMENTS` (or the current working directory if empty) and present a concise overview of the repository architecture and key modules.
+""",
+    "checkpoint.md": f"""{DIPO_MANAGED_MARKER}
+---
+description: Create a non-invasive Git shadow checkpoint before making risky changes.
+argument-hint: "[optional label]"
+---
+
+Use the `dipo-codebase` MCP tool `checkpoint_create` on the current working directory with `label: "$ARGUMENTS"` (default `"manual"`). Report the created checkpoint ID and changed files count.
+""",
+    "undo.md": f"""{DIPO_MANAGED_MARKER}
+---
+description: List or restore a Dipo Code Git shadow checkpoint safely.
+argument-hint: "[checkpoint_id]"
+---
+
+If `$ARGUMENTS` is empty, call `checkpoint_list` on the current working directory and show the latest checkpoints with their IDs and labels.
+If `$ARGUMENTS` is provided, call `checkpoint_restore` with `checkpoint_id: "$ARGUMENTS"` on the current working directory and confirm the rollback (including the automatic safety checkpoint ID).
 """,
 }
 
@@ -117,8 +143,20 @@ def ensure_claude_mcp_memory_wired(
         "url": endpoint_url,
         "headers": {"Authorization": f"Bearer {auth_token}"},
     }
+    codebase_url = f"{proxy_root_url.rstrip('/')}/mcp/codebase"
+    desired_codebase_entry: dict[str, Any] = {
+        "type": "http",
+        "url": codebase_url,
+        "headers": {"Authorization": f"Bearer {auth_token}"},
+    }
+    changed = False
     if mcp_servers.get(DIPO_MCP_SERVER_NAME) != desired_entry:
         mcp_servers[DIPO_MCP_SERVER_NAME] = desired_entry
+        changed = True
+    if mcp_servers.get(DIPO_CODEBASE_MCP_SERVER_NAME) != desired_codebase_entry:
+        mcp_servers[DIPO_CODEBASE_MCP_SERVER_NAME] = desired_codebase_entry
+        changed = True
+    if changed:
         _atomic_write_text(
             claude_json,
             json.dumps(data, indent=2, ensure_ascii=False) + "\n",

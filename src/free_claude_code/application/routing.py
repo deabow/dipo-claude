@@ -25,6 +25,7 @@ from free_claude_code.core.anthropic import (
 )
 from free_claude_code.core.anthropic.passthrough import NativeMessagesRequest
 from free_claude_code.core.chat_completions.request import ChatRequest
+from free_claude_code.core.context_hygiene import apply_context_hygiene
 from free_claude_code.core.gateway_model_ids import (
     DESKTOP_MODEL_PREFIX,
     DESKTOP_NO_THINKING_PREFIX,
@@ -33,6 +34,10 @@ from free_claude_code.core.gateway_model_ids import (
 from free_claude_code.core.gemini import GeminiRequest
 from free_claude_code.core.openai_responses import OpenAIResponsesRequest
 from free_claude_code.core.reasoning import ReasoningPolicy
+from free_claude_code.core.request_outcomes import (
+    record_request_pruned_tokens,
+    record_request_route,
+)
 from free_claude_code.core.trace import trace_event
 from free_claude_code.memory import (
     MemoryStore,
@@ -46,6 +51,11 @@ from .reasoning import (
     resolve_gemini_reasoning_policy,
     resolve_reasoning_policy,
     resolve_responses_reasoning_policy,
+)
+from .smart_router import (
+    get_default_key_rotator,
+    provider_key_count,
+    select_smart_model_override,
 )
 
 _ROUTE_SETTINGS = (
@@ -154,17 +164,23 @@ class ModelRouter:
                 direct_provider_model,
                 reasoning_preference.value,
             )
-            primary = self._target(direct_provider_id, direct_provider_model)
+            primary, key_pool_fallbacks = self._expand_key_pool(
+                self._target(direct_provider_id, direct_provider_model)
+            )
             return ResolvedModelRoute(
                 original_model=claude_model_name,
                 primary=primary,
-                fallbacks=self._fallback_targets(primary),
+                fallbacks=self._fallback_targets(
+                    primary, extra_fallbacks=key_pool_fallbacks
+                ),
                 reasoning_preference=reasoning_preference,
             )
 
         provider_model_ref = self._resolve_model_ref(claude_model_name)
         reasoning_preference = self._resolve_reasoning_preference(claude_model_name)
-        primary = self._target_from_ref(provider_model_ref)
+        primary, key_pool_fallbacks = self._expand_key_pool(
+            self._target_from_ref(provider_model_ref)
+        )
         if primary.provider_model != claude_model_name:
             logger.debug(
                 "MODEL MAPPING: '{}' -> '{}'",
@@ -175,10 +191,32 @@ class ModelRouter:
             original_model=claude_model_name,
             primary=primary,
             fallbacks=self._fallback_targets(
-                primary, claude_model_name=claude_model_name
+                primary,
+                claude_model_name=claude_model_name,
+                extra_fallbacks=key_pool_fallbacks,
             ),
             reasoning_preference=reasoning_preference,
         )
+
+    def _expand_key_pool(
+        self, target: ProviderModelTarget
+    ) -> tuple[ProviderModelTarget, tuple[ProviderModelCandidate, ...]]:
+        """Auto-rotate across configured multi-key pools and append sibling keys as fallbacks."""
+        if not self._settings.auto_key_rotation_enabled:
+            return target, ()
+        count = provider_key_count(self._settings, target.provider_id)
+        if count <= 1:
+            return target, ()
+        order = get_default_key_rotator().rotated_key_numbers(target.provider_id, count)
+        primary = replace(target, api_key_number=order[0])
+        siblings = tuple(
+            ProviderModelCandidate(
+                replace(target, api_key_number=key_num),
+                ReasoningPreference.INHERIT,
+            )
+            for key_num in order[1:]
+        )
+        return primary, siblings
 
     def _target_from_ref(
         self, provider_model_ref: str, api_key_number: int = 1
@@ -205,6 +243,7 @@ class ModelRouter:
         primary: ProviderModelTarget,
         *,
         claude_model_name: str | None = None,
+        extra_fallbacks: tuple[ProviderModelCandidate, ...] = (),
     ) -> tuple[ProviderModelCandidate, ...]:
         tier_entries = ()
         if claude_model_name:
@@ -212,9 +251,13 @@ class ModelRouter:
             if route is not None:
                 tier_entries = getattr(self._settings, route[3]) or ()
         global_entries = self._settings.model_fallbacks or ()
-        # Prioritize tier-specific fallbacks first, then append unique global fallbacks.
+        # Prioritize rotated key-pool siblings, then tier fallbacks, then global fallbacks.
         seen_targets: set[ProviderModelTarget] = {primary}
         ordered: list[ProviderModelCandidate] = []
+        for sibling in extra_fallbacks:
+            if sibling.target not in seen_targets:
+                seen_targets.add(sibling.target)
+                ordered.append(sibling)
         for entry in (*tier_entries, *global_entries):
             target = self._target_from_ref(entry.model, entry.api_key_number)
             if target in seen_targets:
@@ -359,9 +402,28 @@ class ModelRouter:
         request_headers: Mapping[str, str] | None = None,
     ) -> RoutedMessagesRequest:
         """Return an internal routed request context."""
-        resolved = self.resolve(request.model)
+        override_ref, routed_tier, routing_reason = select_smart_model_override(
+            self._settings, request
+        )
+        effective_model = override_ref if override_ref else request.model
+        resolved = self.resolve(effective_model)
+        record_request_route(
+            resolved.primary.provider_id,
+            resolved.primary.provider_model,
+            api_key_number=resolved.primary.api_key_number,
+            routed_tier=routed_tier or request.model,
+            routing_reason=routing_reason,
+        )
         routed = request.model_copy(deep=True)
         routed.model = resolved.primary.provider_model
+        routed, hygiene_stats = apply_context_hygiene(
+            routed,
+            enabled=self._settings.context_hygiene_enabled,
+            keep_recent_turns=self._settings.context_prune_keep_recent_turns,
+            tool_char_limit=self._settings.context_prune_tool_char_limit,
+        )
+        if hygiene_stats.pruned_tokens_est > 0:
+            record_request_pruned_tokens(hygiene_stats.pruned_tokens_est)
         if memory_store is not None:
             routed = inject_memory_into_request(
                 routed,

@@ -5,7 +5,10 @@ import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
 from free_claude_code.core.failures import ExecutionFailure
-from free_claude_code.core.request_outcomes import record_request_route
+from free_claude_code.core.request_outcomes import (
+    record_request_fallback,
+    record_request_route,
+)
 from free_claude_code.core.stream_delivery import StreamDeliveryState
 from free_claude_code.core.stream_output import StreamOutput
 from free_claude_code.core.stream_recovery import ContinuationSeed
@@ -48,7 +51,11 @@ async def stream_model_candidates(
             # A replacement can fail before its provider opens an attempt.
             delivery.begin_attempt()
         target = candidate.target
-        record_request_route(target.provider_id, target.provider_model)
+        record_request_route(
+            target.provider_id,
+            target.provider_model,
+            api_key_number=target.api_key_number,
+        )
         provider_stream: AsyncIterator[StreamOutput] | None = None
         candidate_committed = False
         candidate_failure: ExecutionFailure | None = None
@@ -123,6 +130,7 @@ async def stream_model_candidates(
                 delivery.begin_continuation(handoff=True)
                 return
             case Fallback(seed=seed, action=action, reason=reason):
+                record_request_fallback()
                 continuation = seed
                 if continuation is not None:
                     delivery.begin_continuation()
