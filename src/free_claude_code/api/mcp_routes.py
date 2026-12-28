@@ -274,12 +274,23 @@ def _execute_mcp_tool(
         project_scope = args.get("project_scope")
         raw_limit = args.get("limit", 20)
         limit = max(1, min(int(raw_limit), 100)) if isinstance(raw_limit, int) else 20
-        records = store.list_memories(
-            kind=str(kind) if isinstance(kind, str) and kind in VALID_MEMORY_KINDS else None,
-            project_scope=str(project_scope) if isinstance(project_scope, str) else None,
-            query=str(query) if isinstance(query, str) and query.strip() else None,
-            limit=limit,
-        )
+        clean_query = str(query).strip() if isinstance(query, str) and query.strip() else None
+        clean_kind = str(kind) if isinstance(kind, str) and kind in VALID_MEMORY_KINDS else None
+        clean_scope = str(project_scope) if isinstance(project_scope, str) else None
+        if clean_query:
+            records = store.hybrid_search_memories(
+                query=clean_query,
+                kind=clean_kind,
+                project_scope=clean_scope,
+                limit=limit,
+            )
+        else:
+            records = store.list_memories(
+                kind=clean_kind,
+                project_scope=clean_scope,
+                query=None,
+                limit=limit,
+            )
         return _tool_text_result(
             {
                 "count": len(records),

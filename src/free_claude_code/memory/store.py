@@ -714,6 +714,148 @@ class MemoryStore:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _normalize_semantic_text(text: str) -> str:
+        """Normalize Arabic & English text for character-ngram semantic similarity."""
+        lowered = text.lower().strip()
+        # Normalize common Arabic orthographic variants so fuzzy recall works cleanly.
+        table = str.maketrans(
+            {
+                "أ": "ا",
+                "إ": "ا",
+                "آ": "ا",
+                "ة": "ه",
+                "ى": "ي",
+                "ؤ": "و",
+                "ئ": "ي",
+            }
+        )
+        return re.sub(r"\s+", " ", lowered.translate(table))
+
+    @classmethod
+    def _trigram_counts(cls, text: str) -> dict[str, int]:
+        norm = cls._normalize_semantic_text(text)
+        if not norm:
+            return {}
+        padded = f" {norm} "
+        counts: dict[str, int] = {}
+        for i in range(max(0, len(padded) - 2)):
+            tri = padded[i : i + 3]
+            counts[tri] = counts.get(tri, 0) + 1
+        return counts
+
+    @classmethod
+    def _cosine_similarity(cls, a: dict[str, int], b: dict[str, int]) -> float:
+        if not a or not b:
+            return 0.0
+        dot = sum(val * b.get(key, 0) for key, val in a.items())
+        if dot <= 0:
+            return 0.0
+        norm_a = sum(v * v for v in a.values()) ** 0.5
+        norm_b = sum(v * v for v in b.values()) ** 0.5
+        if norm_a <= 0 or norm_b <= 0:
+            return 0.0
+        return dot / (norm_a * norm_b)
+
+    def hybrid_search_memories(
+        self,
+        *,
+        query: str,
+        kind: str | None = None,
+        project_scope: str | None = None,
+        limit: int = 20,
+        min_similarity: float = 0.14,
+    ) -> list[MemoryRecord]:
+        """Hybrid search combining SQLite FTS5 BM25 with Unicode trigram cosine similarity.
+
+        Finds conceptual/morphological Arabic & English matches even when exact FTS5
+        keywords differ (e.g. Arabic variants or typos).
+        """
+        fts_hits = self.list_memories(
+            kind=kind,
+            project_scope=project_scope,
+            query=query,
+            limit=limit,
+        )
+        if len(fts_hits) >= limit:
+            return fts_hits[:limit]
+
+        q_vec = self._trigram_counts(query)
+        if not q_vec:
+            return fts_hits
+
+        candidates = self.list_memories(
+            kind=kind,
+            project_scope=project_scope,
+            query=None,
+            limit=400,
+        )
+        seen_ids = {rec.id for rec in fts_hits}
+        scored: list[tuple[float, MemoryRecord]] = []
+        for rec in candidates:
+            if rec.id in seen_ids:
+                continue
+            haystack = f"{rec.content} {rec.category} {rec.tags}"
+            sim = self._cosine_similarity(q_vec, self._trigram_counts(haystack))
+            if sim >= min_similarity:
+                scored.append((sim, rec))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        merged = list(fts_hits)
+        for _, rec in scored:
+            merged.append(rec)
+            if len(merged) >= limit:
+                break
+        return merged
+
+    def export_memories(
+        self,
+        *,
+        kind: str | None = None,
+        project_scope: str | None = None,
+    ) -> list[JsonObject]:
+        """Export stored memories as a portable list of dicts."""
+        records = self.list_memories(
+            kind=kind,
+            project_scope=project_scope,
+            query=None,
+            limit=5000,
+        )
+        return [rec.as_dict() for rec in records]
+
+    def import_memories(self, items: list[dict[str, object]]) -> dict[str, int]:
+        """Import memories from an exported JSON list, deduplicating safely."""
+        imported = 0
+        skipped = 0
+        for item in items:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                skipped += 1
+                continue
+            raw_kind = str(item.get("kind") or "project").strip().lower()
+            kind: MemoryKind = (
+                cast(MemoryKind, raw_kind)
+                if raw_kind in VALID_MEMORY_KINDS
+                else "project"
+            )
+            project_scope = str(item.get("project_scope") or "").strip() or None
+            category = str(item.get("category") or "general").strip() or "general"
+            tags = str(item.get("tags") or "").strip()
+            try:
+                self.upsert_memory(
+                    content=content,
+                    kind=kind,
+                    project_scope=project_scope,
+                    category=category,
+                    tags=tags,
+                )
+                imported += 1
+            except ValueError:
+                skipped += 1
+        return {"imported": imported, "skipped": skipped}
+
 
 _DEFAULT_STORE: MemoryStore | None = None
 _DEFAULT_STORE_LOCK = threading.Lock()

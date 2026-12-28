@@ -1,8 +1,8 @@
 <div align="center">
 
-# ⚡ Dipo Code (`dipo-claude-code`) — v2.5.0
+# ⚡ Dipo Code (`dipo-claude-code`) — v3.0.0
 
-**بوابتك المحلية الخارقة لتشغيل Claude Code وأقوى أدوات البرمجة بالذكاء الاصطناعي على 61 مزوداً — بذاكرة دائمة ما بتنساش، وPrompt Caching يوفّر فلوسك، وتظبيط مخصوص للموديلات المحلية!**
+**محرك البرمجة بالذكاء الاصطناعي المتكامل لتشغيل Claude Code وأقوى أدوات البرمجة على 61 مزوداً — بتدوير مفاتيح تلقائي، توجيه ذكي، منظّف سياق، لوحة تحليلات X-Ray، سيرفر MCP لفهم الكود، نقاط حفظ Git، وذاكرة هجينة ما بتنساش!**
 
 *تطوير وتعديل وهندسة: **Mohamed Dipo** 🚀*
 
@@ -38,7 +38,15 @@
 
 ## 🚀 المميزات والترقيات الهندسية بإيد Mohamed Dipo
 
-المشروع مش مجرد بروكسي عادي بياخد طلب ويبعته؛ ده متظبط ومتهندس عشان يحل كل مشاكل البرمجة بالذكاء الاصطناعي في الواقع:
+المشروع مش مجرد بروكسي عادي بياخد طلب ويبعته؛ ده محرك برمجة متكامل متهندس عشان يتفوق على Claude Code نفسه في الواقع:
+
+### 🔥 جديد في إصدار v3.0.0 (الترقية الكبرى)
+- **📊 لوحة التحليلات والتكلفة والفاحص المباشر (`/admin/analytics` — Live X-Ray Inspector):** قاعدة بيانات SQLite WAL (`~/.fcc/telemetry.db`) بتسجل كل طلب (التوكنز، نسبة ضرب الكاش `Cache Hit %`، الفلوس اللي وفرتها `$`، التوكنز المقلمة، سرعة كل مزود `Avg/P95 ms`، وتفصيل المزودين والموديلات) مع **Budget Guard** (`DAILY_BUDGET_USD` / `MONTHLY_BUDGET_USD` / `BUDGET_FALLBACK_MODEL`) يحولك لموديل مجاني تلقائياً لو وصلت لحد الميزانية!
+- **🔄 تدوير المفاتيح تلقائياً + التوجيه الذكي (`Auto Key Rotation` & `Smart Complexity Router`):** ضيف أكتر من مفتاح لأي مزود والأداة تلف عليهم Round-Robin وتضيف باقي المفاتيح كـ Fallbacks فورية لو مفتاح أخد `429` (`AUTO_KEY_ROTATION_ENABLED=true`) — ومعاه مصنّف تعقيد ذكي (`SMART_ROUTING_ENABLED=true`) يبعت الطلبات الخفيفة لـ `SMART_FAST_MODEL` والطلبات المعقدة لـ `SMART_REASONING_MODEL`.
+- **✂️ منظّف السياق الآمن للكاش (`Smart Context Hygiene`):** بيقلم مخرجات الأدوات القديمة الضخمة (`tool_result`) ويمنع تكرار قراءة نفس الملفات في الجولات القديمة مع الحفاظ على الـ System Prompt وآخر جولات سليمة 100% عشان الـ Prompt Cache ما يتكسرش (`CONTEXT_HYGIENE_ENABLED=true`).
+- **🗺️ سيرفر MCP مدمج لفهم الكود (`/mcp/codebase` — `dipo-codebase`):** بيتوصل أوتوماتيك في `~/.claude.json` مع `dipo-claude` وبيقدم للموديل: خريطة AST للمشروع (`codebase_repo_map`)، بحث الدوال والكلاسات (`codebase_find_symbol`)، بحث سريع في الكود (`codebase_search`)، وملخص الملف (`codebase_file_outline`) + أمر `/map`.
+- **⏪ نقاط حفظ Git تلقائية وزر تراجع (`Git Shadow Checkpoints`):** لقطات خفيفة تحت `refs/dipo-checkpoints/` من غير ما تلمس الـ Git Commits بتاعتك، متاحة عبر `/mcp/codebase` و `/admin/api/checkpoints` وأوامر `/checkpoint` و `/undo` (ومع كل Rollback بياخد لقطة أمان قبلها عشان التراجع نفسه قابل للتراجع!).
+- **🧠 بحث ذاكرة هجين + تصدير واستيراد (`Hybrid Semantic Memory`):** يدمج SQLite FTS5 مع تشابه Trigram Cosine وتطبيع الحروف العربية (`أ/إ/آ`، `ة/ه`، `ى/ي`) + تصدير واستيراد الذاكرة عبر `/admin/api/memories/export` و `/admin/api/memories/import`.
 
 ### 🧠 1. ذاكرة دائمة ما بتنساش (`~/.fcc/memory.db`)
 مفيش "معلش نسيت اللي قولتهولي الجلسة اللي فاتت" تاني!

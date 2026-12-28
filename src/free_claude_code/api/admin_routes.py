@@ -27,6 +27,13 @@ from free_claude_code.application.connected_accounts import (
 from free_claude_code.application.errors import ApplicationError
 from free_claude_code.application.model_catalog import read_model_catalog
 from free_claude_code.application.model_metadata import ProviderModelRefreshResult
+from free_claude_code.checkpoints import (
+    CheckpointError,
+    create_checkpoint,
+    diff_checkpoint,
+    list_checkpoints,
+    restore_checkpoint,
+)
 from free_claude_code.config.admin.custom_providers import CustomProviderMutation
 from free_claude_code.config.admin.manifest import FIELD_BY_KEY
 from free_claude_code.config.errors import ConfigConflictError
@@ -43,7 +50,7 @@ from free_claude_code.memory import (
     get_default_memory_store,
     get_default_session_memory_cache,
 )
-from typing import cast
+from free_claude_code.telemetry import get_default_telemetry_store
 
 from .admin_security import (
     attach_admin_csrf_cookie,
@@ -836,3 +843,184 @@ def _require_connected_account_provider(provider_id: str) -> None:
 
 def _no_store(payload: JsonValue) -> JSONResponse:
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+# ==================== Dipo Code v3.0: Analytics, X-Ray, Memory Export/Import & Checkpoints ====================
+
+
+class AdminMemoryImportPayload(BaseModel):
+    memories: list[dict[str, object]] = Field(default_factory=list)
+
+
+class AdminCheckpointCreatePayload(BaseModel):
+    repo_path: str
+    label: str = "admin"
+
+
+class AdminCheckpointRestorePayload(BaseModel):
+    repo_path: str
+    checkpoint_id: str
+
+
+@router.get("/admin/analytics", response_class=HTMLResponse)
+async def admin_analytics_page(request: Request) -> HTMLResponse:
+    require_loopback_admin(request)
+    html_path = STATIC_DIR / "analytics.html"
+    if not html_path.is_file():
+        raise HTTPException(status_code=404, detail="Analytics UI not found")
+    token = get_admin_csrf_token(request)
+    content = (
+        html_path.read_text(encoding="utf-8")
+        .replace(_ADMIN_ASSET_VERSION_PLACEHOLDER, package_version())
+        .replace(_ADMIN_CSRF_TOKEN_PLACEHOLDER, token)
+    )
+    response = HTMLResponse(content, headers={"Cache-Control": "no-store"})
+    attach_admin_csrf_cookie(response, token)
+    return response
+
+
+@router.get("/admin/api/analytics/summary")
+async def admin_analytics_summary(
+    request: Request,
+    hours: int = 24,
+    services: ApiServices = Depends(get_services),
+) -> JSONResponse:
+    require_loopback_admin(request)
+    clamped_hours = max(1, min(int(hours), 24 * 365))
+    store = get_default_telemetry_store()
+    settings = services.requests.current_settings()
+
+    def _run() -> dict[str, object]:
+        summary = store.summary(hours=clamped_hours)
+        budget = store.check_budget(
+            daily_budget_usd=settings.daily_budget_usd,
+            monthly_budget_usd=settings.monthly_budget_usd,
+        )
+        return {"summary": summary, "budget": budget}
+
+    payload = await anyio.to_thread.run_sync(_run)
+    return _no_store(cast(JsonValue, payload))
+
+
+@router.get("/admin/api/analytics/providers")
+async def admin_analytics_providers(
+    request: Request,
+    hours: int = 24,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    clamped_hours = max(1, min(int(hours), 24 * 365))
+    store = get_default_telemetry_store()
+    rows = await anyio.to_thread.run_sync(
+        lambda: store.provider_breakdown(hours=clamped_hours)
+    )
+    return _no_store(cast(JsonValue, {"providers": rows, "window_hours": clamped_hours}))
+
+
+@router.get("/admin/api/inspector/recent")
+async def admin_inspector_recent(
+    request: Request,
+    limit: int = 50,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    clamped = max(1, min(int(limit), 200))
+    store = get_default_telemetry_store()
+    events = await anyio.to_thread.run_sync(lambda: store.recent_events(limit=clamped))
+    return _no_store(cast(JsonValue, {"events": events, "count": len(events)}))
+
+
+@router.post("/admin/api/analytics/clear")
+async def admin_analytics_clear(request: Request) -> JSONResponse:
+    require_loopback_admin(request)
+    store = get_default_telemetry_store()
+    deleted = await anyio.to_thread.run_sync(store.clear)
+    return _no_store({"cleared": deleted})
+
+
+@router.get("/admin/api/memories/export")
+async def admin_export_memories(
+    request: Request,
+    kind: str | None = None,
+    project_scope: str | None = None,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    store = get_default_memory_store()
+    items = await anyio.to_thread.run_sync(
+        lambda: store.export_memories(kind=kind, project_scope=project_scope)
+    )
+    return _no_store(cast(JsonValue, {"count": len(items), "memories": items}))
+
+
+@router.post("/admin/api/memories/import")
+async def admin_import_memories(
+    payload: AdminMemoryImportPayload,
+    request: Request,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    store = get_default_memory_store()
+    result = await anyio.to_thread.run_sync(
+        lambda: store.import_memories(payload.memories)
+    )
+    get_default_session_memory_cache().invalidate()
+    return _no_store(cast(JsonValue, {**result, "stats": store.stats()}))
+
+
+@router.get("/admin/api/checkpoints")
+async def admin_list_checkpoints(
+    request: Request,
+    repo_path: str,
+    limit: int = 20,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    try:
+        items = await anyio.to_thread.run_sync(
+            lambda: list_checkpoints(repo_path, limit=limit)
+        )
+    except CheckpointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _no_store(cast(JsonValue, {"count": len(items), "checkpoints": items}))
+
+
+@router.post("/admin/api/checkpoints")
+async def admin_create_checkpoint(
+    payload: AdminCheckpointCreatePayload,
+    request: Request,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    try:
+        cp = await anyio.to_thread.run_sync(
+            lambda: create_checkpoint(payload.repo_path, label=payload.label)
+        )
+    except CheckpointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _no_store(cast(JsonValue, {"checkpoint": cp.to_dict()}))
+
+
+@router.get("/admin/api/checkpoints/diff")
+async def admin_diff_checkpoint(
+    request: Request,
+    repo_path: str,
+    checkpoint_id: str,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    try:
+        result = await anyio.to_thread.run_sync(
+            lambda: diff_checkpoint(repo_path, checkpoint_id)
+        )
+    except CheckpointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _no_store(cast(JsonValue, result))
+
+
+@router.post("/admin/api/checkpoints/restore")
+async def admin_restore_checkpoint(
+    payload: AdminCheckpointRestorePayload,
+    request: Request,
+) -> JSONResponse:
+    require_loopback_admin(request)
+    try:
+        result = await anyio.to_thread.run_sync(
+            lambda: restore_checkpoint(payload.repo_path, payload.checkpoint_id)
+        )
+    except CheckpointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _no_store(cast(JsonValue, result))

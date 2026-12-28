@@ -7,19 +7,21 @@ import sqlite3
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from free_claude_code.config.paths import state_dir
+from free_claude_code.config.paths import config_dir_path
 
 from .pricing import estimate_request_cost
 
 
 def telemetry_database_path() -> Path:
     """Return the path to the persistent telemetry SQLite database."""
-    return state_dir() / "telemetry.db"
+    return config_dir_path() / "telemetry.db"
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +126,15 @@ class TelemetryStore:
             self._initialized_paths.add(path)
         return conn
 
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     @staticmethod
     def _init_schema(conn: sqlite3.Connection) -> None:
         with conn:
@@ -219,7 +230,7 @@ class TelemetryStore:
             session_id=session_id or "",
         )
         self._inspector.push(event)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             conn.execute(
                 """
                 INSERT INTO telemetry_requests (
@@ -262,7 +273,7 @@ class TelemetryStore:
     def summary(self, *, hours: int = 24) -> dict[str, Any]:
         """Return aggregate KPIs over the requested lookback window."""
         cutoff = time.time() - max(1, int(hours)) * 3600
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             row = conn.execute(
                 """
                 SELECT
@@ -327,7 +338,7 @@ class TelemetryStore:
     def provider_breakdown(self, *, hours: int = 24) -> list[dict[str, Any]]:
         """Return per-provider & per-model usage, latency, error rate, and cost."""
         cutoff = time.time() - max(1, int(hours)) * 3600
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             rows = conn.execute(
                 """
                 SELECT
@@ -384,7 +395,7 @@ class TelemetryStore:
         if buffered:
             return buffered
         clamped = max(1, min(int(limit), 200))
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM telemetry_requests
@@ -400,7 +411,7 @@ class TelemetryStore:
         now = datetime.now(UTC)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         month_start = (now - timedelta(days=30)).timestamp()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             daily = conn.execute(
                 "SELECT COALESCE(SUM(estimated_cost_usd), 0.0) FROM telemetry_requests WHERE epoch_sec >= ?",
                 (day_start,),
@@ -445,7 +456,7 @@ class TelemetryStore:
     def clear(self) -> int:
         """Delete all stored telemetry rows and clear the live inspector buffer."""
         self._inspector.clear()
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             cur = conn.execute("DELETE FROM telemetry_requests")
             return int(cur.rowcount or 0)
 

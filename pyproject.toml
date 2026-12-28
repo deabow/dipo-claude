@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dipo-claude-code"
-version = "2.5.0"
-description = "Dipo Code — High-performance AI Coding Proxy with Persistent Cross-Session Memory, Universal Prompt Caching & Local LLM Optimization"
+version = "3.0.0"
+description = "Dipo Code v3.0 — AI Coding Engine with Auto Key Rotation, Smart Routing, Context Hygiene, Telemetry & X-Ray, Codebase MCP, Git Checkpoints & Hybrid Memory"
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="dipo-csrf-token" content="__DIPO_CSRF_TOKEN__" />
+  <title>Dipo Code v3.0 — Analytics & Live X-Ray Inspector</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2e;
+      --panel-2: #19223b;
+      --border: #263252;
+      --text: #e6edf8;
+      --muted: #8ea0c4;
+      --accent: #38bdf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .nav { display: flex; gap: 10px; align-items: center; }
+    .btn, select {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.88rem;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-danger:hover { border-color: var(--red); color: var(--red); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .card-label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .card-value { font-size: 1.45rem; font-weight: 700; margin-top: 6px; }
+    .card-sub { color: var(--muted); font-size: 0.78rem; margin-top: 4px; }
+    .green { color: var(--green); }
+    .amber { color: var(--amber); }
+    .red { color: var(--red); }
+    .accent { color: var(--accent); }
+    section {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 20px;
+      overflow-x: auto;
+    }
+    h2 { margin: 0 0 12px 0; font-size: 1.05rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+    }
+    .pill-ok { background: rgba(16, 185, 129, 0.16); color: var(--green); }
+    .pill-fail { background: rgba(239, 68, 68, 0.16); color: var(--red); }
+    .pill-warn { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>⚡ Dipo Code v__FCC_VERSION__ — Analytics &amp; Live X-Ray Inspector</h1>
+    </div>
+    <div class="nav">
+      <a class="btn" href="/admin">← Control Panel</a>
+      <a class="btn" href="/admin/memory">🧠 Memory Vault</a>
+      <select id="windowSelect">
+        <option value="24" selected>Last 24 hours</option>
+        <option value="168">Last 7 days</option>
+        <option value="720">Last 30 days</option>
+      </select>
+      <button class="btn" id="refreshBtn">Refresh</button>
+      <button class="btn btn-danger" id="clearBtn">Clear Data</button>
+    </div>
+  </header>
+
+  <div class="grid" id="kpiGrid">
+    <div class="card"><div class="card-label">Requests</div><div class="card-value" id="kpiReqs">-</div><div class="card-sub" id="kpiSuccess">-</div></div>
+    <div class="card"><div class="card-label">Cache Hit Rate</div><div class="card-value green" id="kpiCache">-</div><div class="card-sub" id="kpiCacheTokens">-</div></div>
+    <div class="card"><div class="card-label">Est. Cost (USD)</div><div class="card-value accent" id="kpiCost">-</div><div class="card-sub" id="kpiBudget">-</div></div>
+    <div class="card"><div class="card-label">Cache Savings</div><div class="card-value green" id="kpiSaved">-</div><div class="card-sub">Prompt cache saved</div></div>
+    <div class="card"><div class="card-label">Context Pruned</div><div class="card-value amber" id="kpiPruned">-</div><div class="card-sub">Tokens saved by Hygiene</div></div>
+    <div class="card"><div class="card-label">Latency (Avg / P95)</div><div class="card-value" id="kpiLatency">-</div><div class="card-sub" id="kpiFallbacks">-</div></div>
+  </div>
+
+  <section>
+    <h2>Provider &amp; Model Breakdown</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Provider</th><th>Model</th><th>Reqs</th><th>OK / Fail</th>
+          <th>Avg ms</th><th>Input</th><th>Output</th><th>Cache Hit</th>
+          <th>Pruned</th><th>Cost ($)</th><th>Saved ($)</th>
+        </tr>
+      </thead>
+      <tbody id="providersBody"><tr><td colspan="11">Loading...</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Live X-Ray Request Stream (Most Recent 50)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Time</th><th>API</th><th>Provider / Model</th><th>Key</th>
+          <th>Status</th><th>ms</th><th>In / Out</th><th>Cache Read</th>
+          <th>Pruned</th><th>Route / Reason</th><th>Cost ($)</th>
+        </tr>
+      </thead>
+      <tbody id="inspectorBody"><tr><td colspan="11">Loading...</td></tr></tbody>
+    </table>
+  </section>
+
+  <script>
+    const csrf = document.querySelector('meta[name="dipo-csrf-token"]')?.content || '';
+    const fmtNum = (n) => Number(n || 0).toLocaleString();
+    const fmtUsd = (n) => '$' + Number(n || 0).toFixed(4);
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+    async function loadAll() {
+      const hours = document.getElementById('windowSelect').value;
+      const [sumRes, provRes, inspRes] = await Promise.all([
+        fetch(`/admin/api/analytics/summary?hours=${hours}`),
+        fetch(`/admin/api/analytics/providers?hours=${hours}`),
+        fetch('/admin/api/inspector/recent?limit=50'),
+      ]);
+      const sumData = await sumRes.json();
+      const s = sumData.summary || {};
+      const b = sumData.budget || {};
+      document.getElementById('kpiReqs').textContent = fmtNum(s.total_requests);
+      document.getElementById('kpiSuccess').textContent = `${s.success_rate_pct ?? 100}% success (${fmtNum(s.failed_requests)} failed)`;
+      document.getElementById('kpiCache').textContent = `${s.cache_hit_pct ?? 0}%`;
+      document.getElementById('kpiCacheTokens').textContent = `${fmtNum(s.cache_read_tokens)} cached tokens`;
+      document.getElementById('kpiCost').textContent = fmtUsd(s.estimated_cost_usd);
+      document.getElementById('kpiBudget').textContent = b.daily_budget_usd ? `Today: ${fmtUsd(b.daily_usd)} / ${fmtUsd(b.daily_budget_usd)}` : `Today: ${fmtUsd(b.daily_usd)}`;
+      document.getElementById('kpiSaved').textContent = fmtUsd(s.cache_savings_usd);
+      document.getElementById('kpiPruned').textContent = fmtNum(s.pruned_tokens);
+      document.getElementById('kpiLatency').textContent = `${Math.round(s.avg_duration_ms || 0)} / ${Math.round(s.p95_duration_ms || 0)} ms`;
+      document.getElementById('kpiFallbacks').textContent = `${fmtNum(s.total_fallbacks)} fallbacks`;
+
+      const provData = await provRes.json();
+      const pBody = document.getElementById('providersBody');
+      if (!provData.providers?.length) {
+        pBody.innerHTML = '<tr><td colspan="11">No requests recorded in this window yet.</td></tr>';
+      } else {
+        pBody.innerHTML = provData.providers.map((r) => `
+          <tr>
+            <td>${esc(r.provider_id)}</td>
+            <td>${esc(r.model)}</td>
+            <td>${fmtNum(r.requests)}</td>
+            <td><span class="green">${fmtNum(r.successes)}</span> / <span class="red">${fmtNum(r.failures)}</span></td>
+            <td>${Math.round(r.avg_duration_ms)}</td>
+            <td>${fmtNum(r.input_tokens)}</td>
+            <td>${fmtNum(r.output_tokens)}</td>
+            <td class="green">${r.cache_hit_pct}%</td>
+            <td class="amber">${fmtNum(r.pruned_tokens)}</td>
+            <td>${fmtUsd(r.cost_usd)}</td>
+            <td class="green">${fmtUsd(r.savings_usd)}</td>
+          </tr>
+        `).join('');
+      }
+
+      const inspData = await inspRes.json();
+      const iBody = document.getElementById('inspectorBody');
+      if (!inspData.events?.length) {
+        iBody.innerHTML = '<tr><td colspan="11">No live events yet. Send a request through Dipo Code!</td></tr>';
+      } else {
+        iBody.innerHTML = inspData.events.map((e) => {
+          const pill = e.outcome === 'success' ? 'pill-ok' : (e.outcome === 'cancelled' ? 'pill-warn' : 'pill-fail');
+          const timeStr = (e.timestamp || '').slice(11, 19);
+          return `
+            <tr>
+              <td>${esc(timeStr)}</td>
+              <td>${esc(e.wire_api)}</td>
+              <td>${esc(e.provider_id)}/${esc(e.model)}</td>
+              <td>#${esc(e.api_key_number)}</td>
+              <td><span class="pill ${pill}">${esc(e.outcome)} (${esc(e.status_code)})</span></td>
+              <td>${Math.round(e.duration_ms || 0)}</td>
+              <td>${fmtNum(e.input_tokens)} / ${fmtNum(e.output_tokens)}</td>
+              <td class="green">${fmtNum(e.cache_read_tokens)}</td>
+              <td class="amber">${fmtNum(e.pruned_tokens)}</td>
+              <td>${esc(e.routing_reason || e.routed_tier || '-')}</td>
+              <td>${fmtUsd(e.estimated_cost_usd)}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    document.getElementById('refreshBtn').addEventListener('click', loadAll);
+    document.getElementById('windowSelect').addEventListener('change', loadAll);
+    document.getElementById('clearBtn').addEventListener('click', async () => {
+      if (!confirm('Clear all stored telemetry and Live X-Ray history?')) return;
+      await fetch('/admin/api/analytics/clear', {
+        method: 'POST',
+        headers: { 'X-Dipo-CSRF': csrf },
+      });
+      loadAll();
+    });
+
+    loadAll();
+    setInterval(loadAll, 5000);
+  </script>
+</body>
+</html>
